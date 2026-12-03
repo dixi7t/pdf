@@ -144,3 +144,20 @@ Rebuild V8.19 from V8.18: `node studio/build/add-docx.mjs <V8.18 index.html> ind
 Limits: text removal works on the page's own text (not text inside embedded graphics objects or pages rebuilt by *Move area*); pictures under a white-out are covered, not erased from the file. A letter is removed when its middle is inside the box.
 
 Rebuild V8.20 from V8.19: `node studio/build/add-extras.mjs <V8.19 index.html> index.html` (sources in `studio/build/extras/`).
+
+---
+
+## 🆕 V8.22 — PNC Business Checking statements convert exactly
+
+Tested on a PNC Business Checking statement (April 2025, 78 transactions): every transaction, description and section now matches the PDF, and the totals tie to the Balance Summary (credits 19,769.96, debits 17,213.64).
+
+| Problem | Fix |
+|---|---|
+| Debit Card Purchases: the "City ST" / phone line under each purchase was attached to the **next** purchase | A row's height is now the median baseline of its words, not its highest word (PNC prints the reference number 2pt above the line), so wrapped lines stay with their own transaction |
+| Two fake debits (11.71 and 1,448.25) from the *Maintenance Fee Relationship Pricing* table | *Detail of Services Used* and *Maintenance Fee Relationship Pricing* are treated as non-transaction sections |
+| Stated totals wrong (only some summary categories were added up), so the totals never matched | When the summary box's own credits/debits tie beginning to ending balance, they are used as the statement totals |
+| Descriptions cut at a second date ("Service Charge Period Ending 03/31/2025", "Online Credit Card Pmt 04/12 …") | A row is only split into side-by-side records when every part has its own amount |
+| ACH Additions, Other Additions, Debit Card Purchases labelled with the previous section's name | A one-line title sitting directly on top of a complete column header is used as the section name |
+| Checks read "1332 * 016013498" | Shown as "Check 1332" (reference number dropped) |
+
+The parser changes are in the main `<script>` of `index.html` (`extractRows`, `explodeMultiRecordRow`, `scanStatedTotals`, `NON_TXN_SECTION_HEADERS`, header-title detection, check naming).
