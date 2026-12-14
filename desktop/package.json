@@ -1,7 +1,7 @@
 {
   "name": "statement-studio-desktop",
   "productName": "Statement Studio",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Statement Studio for Windows: a portable, offline desktop window around the Statement Studio page",
   "main": "main.js",
   "author": "Dixit Prajapati",
@@ -13,7 +13,7 @@
   "scripts": {
     "prepare-page": "node scripts/prepare.mjs",
     "start": "electron .",
-    "dist:win": "electron-builder --win portable --x64 --publish never"
+    "dist:win": "node scripts/build-win.mjs"
   },
   "build": {
     "appId": "com.dixitprajapati.statementstudio",
@@ -29,13 +29,14 @@
       "page/index.html",
       "page/page.json",
       "build/icon.png",
-      "package.json"
+      "package.json",
+      "build/icon.ico"
     ],
     "electronLanguages": [
       "en-US"
     ],
     "win": {
-      "icon": "build/icon.png",
+      "icon": "build/icon.ico",
       "target": [
         {
           "target": "portable",
@@ -47,7 +48,8 @@
     },
     "portable": {
       "artifactName": "Statement-Studio-Portable.${ext}",
-      "unpackDirName": "StatementStudio"
+      "unpackDirName": "StatementStudio",
+      "splashImage": "build/splash.bmp"
     }
   },
   "devDependencies": {
