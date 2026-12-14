@@ -9,9 +9,9 @@ name: Windows app
 on:
   push:
     branches: [main]
-    paths: ['index.html', 'desktop/**', '.github/workflows/windows-exe.yml']
+    paths: ['index.html', '.gitattributes', 'desktop/**', '.github/workflows/windows-exe.yml']
   pull_request:
-    paths: ['index.html', 'desktop/**', '.github/workflows/windows-exe.yml']
+    paths: ['index.html', '.gitattributes', 'desktop/**', '.github/workflows/windows-exe.yml']
   workflow_dispatch:
 
 permissions:
