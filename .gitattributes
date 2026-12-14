@@ -1,0 +1,2 @@
+# Ship index.html byte-for-byte: the Windows build must not convert its line endings.
+index.html -text
