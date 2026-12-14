@@ -1,3 +1,11 @@
+# Statement Studio
+
+## 🪟 Windows app (portable .exe)
+
+Download **[Statement-Studio-Portable.exe](https://github.com/dixi7t/pdf/releases/latest/download/Statement-Studio-Portable.exe)** and double-click it: no install, works fully offline, and updates itself from GitHub when the computer is online. How it's built and how updates work: [`desktop/README.md`](desktop/README.md).
+
+---
+
 # Statement Studio · macOS Application
 
 **Statement Studio** has been packaged into a native macOS desktop application (`Statement Studio.app`) for Apple Silicon / Intel MacBooks.
