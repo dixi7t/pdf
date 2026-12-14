@@ -1,0 +1,97 @@
+# Builds the portable Windows app (Statement-Studio-Portable.exe) from index.html.
+# On main it also publishes a GitHub release (tag v<version from the page title>) with:
+#   Statement-Studio-Portable.exe  the app people download
+#   statement-studio.html          the page, which installed apps download to update themselves
+#   latest.json                    version + SHA-256 the installed apps check
+# Pull requests only build the .exe and attach it to the run as an artifact.
+name: Windows app
+
+on:
+  push:
+    branches: [main]
+    paths: ['index.html', 'desktop/**', '.github/workflows/windows-exe.yml']
+  pull_request:
+    paths: ['index.html', 'desktop/**', '.github/workflows/windows-exe.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-app-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: false
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Copy the page into the app
+        id: page
+        run: |
+          node desktop/scripts/prepare.mjs
+          echo "version=$(node -p "require('./desktop/page/page.json').version")" >> "$GITHUB_OUTPUT"
+          echo "app=$(node -p "require('./desktop/package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Install
+        working-directory: desktop
+        run: npm ci --no-audit --no-fund
+
+      - name: Build portable .exe
+        working-directory: desktop
+        run: npx electron-builder --win portable --x64 --publish never
+
+      - name: Start the .exe and check the page opens
+        run: |
+          out="$PWD/smoke.json"
+          export STUDIO_SMOKE_OUT="$(cygpath -w "$out")"
+          ./desktop/dist/Statement-Studio-Portable.exe &
+          for i in $(seq 1 120); do [ -s "$out" ] && break; sleep 2; done
+          cat "$out"
+          grep -q '"title":"[^"]*V${{ steps.page.outputs.version }}' "$out"
+
+      - name: Release files
+        run: |
+          mkdir -p out
+          cp desktop/dist/Statement-Studio-Portable.exe out/
+          cp index.html out/statement-studio.html
+          node -e '
+            const p = require("./desktop/page/page.json");
+            const v = "v" + p.version, base = "https://github.com/${{ github.repository }}/releases/download/" + v + "/";
+            const m = { version: p.version, sha256: p.sha256, size: p.size, page: base + "statement-studio.html",
+                        app: "${{ steps.page.outputs.app }}", exe: base + "Statement-Studio-Portable.exe",
+                        commit: process.env.GITHUB_SHA, built: new Date().toISOString() };
+            require("fs").writeFileSync("out/latest.json", JSON.stringify(m, null, 2));
+            console.log(m);'
+          ls -la out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Statement-Studio-Windows-${{ steps.page.outputs.version }}
+          path: out/Statement-Studio-Portable.exe
+          compression-level: 0
+
+      - name: Publish release
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: v${{ steps.page.outputs.version }}
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --target "$GITHUB_SHA" --title "Statement Studio $TAG" \
+              --notes "Portable Windows app. Download Statement-Studio-Portable.exe and double-click it: no install, works offline, updates itself from GitHub when online."
+          fi
+          gh release upload "$TAG" out/Statement-Studio-Portable.exe out/statement-studio.html out/latest.json --clobber
+          gh release edit "$TAG" --latest
