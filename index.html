@@ -3079,6 +3079,7 @@ window.__ENG_BEST_TRAINEDDATA_B64__="H4sICDJv42QAA2VuZy50cmFpbmVkZGF0YQDM/IWXXce
     let sawGrandTotal = false;
     const creditParts = [];
     const debitParts = [];
+    let interestPaid = null;
     for (let i = 0; i < boundary; i++) {
       if (GRAND_TOTAL_RE.test(rows[i].text)) sawGrandTotal = true;
       for (const { label, value } of extractLabelValuePairs(rows[i])) {
@@ -3094,7 +3095,13 @@ window.__ENG_BEST_TRAINEDDATA_B64__="H4sICDJv42QAA2VuZy50cmFpbmVkZGF0YQDM/IWXXce
         } else if (CREDIT_LABEL_RE.test(label)) {
           if (sawGrandTotal) creditParts.length = 0;
           creditParts.push({ label, value: Math.abs(value) });
-        } else if (DEBIT_LABEL_RE.test(label) || CARD_SUMMARY_DEBIT_RE.test(label)) {
+        } else if (/^\s*interest\s+paid\s*$/i.test(label)) {
+          // Capital One savings print "N Deposits/Credits" and "Interest Paid"
+          // as separate summary lines; the interest is a real credit row in
+          // the detail but is not part of the deposits line. Held aside and
+          // only added below if it is what makes the summary tie out.
+          interestPaid = Math.abs(value);
+        } else if (DEBIT_LABEL_RE.test(label) || CARD_SUMMARY_DEBIT_RE.test(label) || /^\s*\d+\s+debits?\s*$/i.test(label)) {
           if (sawGrandTotal) debitParts.length = 0;
           debitParts.push({ label, value: Math.abs(value) });
         }
@@ -3111,6 +3118,11 @@ window.__ENG_BEST_TRAINEDDATA_B64__="H4sICDJv42QAA2VuZy50cmFpbmVkZGF0YQDM/IWXXce
     const keptCredits = creditParts.filter((pt) => !isBalanceTotal(pt));
     if (keptCredits.length) totals.totalCredits = round2(keptCredits.reduce((a, pt) => a + pt.value, 0));
     if (debitParts.length) totals.totalDebits = round2(debitParts.reduce((a, pt) => a + pt.value, 0));
+    if (interestPaid !== null && totals.totalCredits !== undefined && totals.totalDebits !== undefined &&
+        totals.beginningBalance !== undefined && totals.endingBalance !== undefined) {
+      const tie = (cr) => Math.abs(totals.beginningBalance + cr - totals.totalDebits - totals.endingBalance) < 0.015;
+      if (!tie(totals.totalCredits) && tie(totals.totalCredits + interestPaid)) totals.totalCredits = round2(totals.totalCredits + interestPaid);
+    }
     // Fill any gaps (most commonly beginning/ending balance) from a
     // wrapped-header-style summary box the inline-pair scan above can't see.
     const fromClusters = detectSummaryBoxTotals(rows, boundary);
