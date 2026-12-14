@@ -17,11 +17,12 @@ Pull requests build the .exe too and attach it to the workflow run.
 To build by hand (Node 22; works on Windows, and on Linux/macOS for the Windows target):
 ```
 node desktop/scripts/prepare.mjs      # copies ../index.html into desktop/page/ and writes page.json
-cd desktop && npm ci && npx electron-builder --win portable --x64 --publish never
+cd desktop && npm ci && npm run dist:win
 ```
 Bump `version` in `desktop/package.json` only when `main.js`, `updater.js` or the build settings change; page updates need no bump.
 
 ## Notes
 - The .exe is not code-signed, so Windows SmartScreen shows "Windows protected your PC" the first time: click **More info → Run anyway**. A code-signing certificate removes this.
-- The portable .exe unpacks itself to a temp folder on each start, so it takes a few seconds to open.
+- **Start-up.** The first start of each new .exe unpacks the app once into `%LOCALAPPDATA%\Statement Studio\app-<version>-<page>` behind a small "Setting up for the first time" splash; every later start runs straight from there. Older builds' folders are removed. This uses our own launcher script, `build/portable.nsi`, which `scripts/build-win.mjs` puts in place of electron-builder's (that one unpacks to %TEMP% and deletes it on every start).
+- **Icon.** `build/icon.ico` is the Statement Studio logo from the page (small sizes as bitmaps, 128/256 as PNG, so Explorer shows it at every size).
 - It is an x64 build; on Windows 11 on ARM it runs under emulation.

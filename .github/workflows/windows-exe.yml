@@ -51,16 +51,22 @@ jobs:
 
       - name: Build portable .exe
         working-directory: desktop
-        run: npx electron-builder --win portable --x64 --publish never
+        run: npm run dist:win
 
-      - name: Start the .exe and check the page opens
+      - name: Start the .exe twice and check the page opens
         run: |
           out="$PWD/smoke.json"
           export STUDIO_SMOKE_OUT="$(cygpath -w "$out")"
-          ./desktop/dist/Statement-Studio-Portable.exe &
-          for i in $(seq 1 120); do [ -s "$out" ] && break; sleep 2; done
-          cat "$out"
-          grep -q '"title":"[^"]*V${{ steps.page.outputs.version }}' "$out"
+          for run in first second; do
+            rm -f "$out"; start=$(date +%s)
+            ./desktop/dist/Statement-Studio-Portable.exe &
+            for i in $(seq 1 150); do [ -s "$out" ] && break; sleep 1; done
+            echo "$run start: page opened after $(( $(date +%s) - start )) s (includes a 3 s wait before writing)"
+            cat "$out"; echo
+            grep -q '"title":"[^"]*V${{ steps.page.outputs.version }}' "$out"
+            sleep 3
+          done
+          ls "$LOCALAPPDATA/Statement Studio"
 
       - name: Release files
         run: |

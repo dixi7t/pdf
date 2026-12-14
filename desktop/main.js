@@ -59,8 +59,8 @@ function createWindow() {
     minWidth: 900,
     minHeight: 600,
     show: false,
-    backgroundColor: '#0f172a',
-    icon: path.join(__dirname, 'build', 'icon.png'),
+    backgroundColor: '#f4f4f5',
+    icon: path.join(__dirname, 'build', process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
     autoHideMenuBar: true,
     webPreferences: {
       partition: PARTITION,
@@ -71,7 +71,9 @@ function createWindow() {
       devTools: !app.isPackaged || process.argv.includes('--devtools')
     }
   });
-  win.once('ready-to-show', () => { win.maximize(); win.show(); });
+  // Show the window at once (the 45 MB page then paints into it) instead of waiting for it to finish loading.
+  win.maximize();
+  win.show();
   win.on('page-title-updated', e => e.preventDefault());
 
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -174,6 +176,8 @@ app.on('second-instance', () => {
 
 app.whenReady().then(() => {
   lockDownSession(session.fromPartition(PARTITION));
+  // Spell-check would download dictionaries from Google; the app doesn't use it.
+  for (const s of [session.defaultSession, session.fromPartition(PARTITION)]) s.setSpellCheckerEnabled(false);
   buildMenu();
   createWindow();
   setTimeout(() => checkForUpdates(false), 5000);
