@@ -4835,6 +4835,123 @@ window.__ENG_BEST_TRAINEDDATA_B64__="H4sICDJv42QAA2VuZy50cmFpbmVkZGF0YQDM/IWXXce
   }
 
   // ==========================================================================
+  // Capital One card statements (Spark Cash / Spark Cash Select business cards)
+  // ==========================================================================
+  // Layout: "Trans Date | Post Date | Description | Amount" in blocks headed
+  // "<CARDHOLDER> #1234: Payments, Credits and Adjustments" and
+  // "<CARDHOLDER> #1234: Transactions", then Fees and an undated Interest
+  // Charged block. Payments print as "- $1,000.00". The page-1 Account
+  // Summary sits beside the payment-information column, so its lines carry
+  // unrelated text on the left and signs as separate glyphs ("+ $0.00",
+  // "= $1,234.56"); the general reader took the payment as a charge, kept the
+  // post date in the description and read the $12,000 credit limit as debits.
+  // Capital One checking/savings statements have no "Trans Date Post Date"
+  // header, so they never reach this reader.
+  function readCapOneCard(rows, bank, fullText) {
+    if (bank !== 'Capital One') return null;
+    const HEAD_RE = /^Trans\.?\s*Date\s+Post\.?\s*Date\s+Description\b.*\bAmount\b/i;
+    const startIdx = rows.findIndex((r) => HEAD_RE.test(r.text.trim()));
+    if (startIdx < 0) return null;
+    const MD = /^(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)\s+\d{1,2}$/i;
+    const MONEY = /^([-+=]?)\s*\$?\s*([\d,]+\.\d{2})$/;
+    const money = (t) => parseFloat(t.replace(/[^\d.]/g, ''));
+    const srcOf = (row) => (window.SSX && window.SSX.srcBox ? window.SSX.srcBox([row]) : undefined);
+    // amount at the end of a row's items; a lone "-"/"+" glyph before it is its sign
+    const tailAmount = (items) => {
+      for (let k = items.length - 1; k >= 0; k--) {
+        const t = items[k].text.trim();
+        if (!t) continue;
+        const m = MONEY.exec(t);
+        if (!m) return null;
+        let sign = m[1];
+        let cut = k;
+        if (!sign && k > 0 && /^[-+=]$/.test(items[k - 1].text.trim())) { sign = items[k - 1].text.trim(); cut = k - 1; }
+        return { value: (sign === '-' ? -1 : 1) * money(m[2]), cut };
+      }
+      return null;
+    };
+    const SEC_RE = /^(?:(.+?)\s+#\d{3,5}:\s*)?(Payments,\s*Credits\s+and\s+Adjustments|Transactions|Fees|Interest\s+Charged)\s*$/i;
+    const STOP_RE = /^(Totals\s+Year-to-Date|Interest\s+Charge\s+Calculation)\b/i;
+    const endMatch = /([A-Z][a-z]{2})[a-z]*\.?\s+(\d{1,2}),\s*\d{4}\s*\|\s*\d+\s+days/i.exec(fullText);
+    const closingRaw = endMatch ? `${endMatch[1]} ${endMatch[2]}` : null;
+    let section = 'Transactions', holder = '';
+    const txns = [];
+    for (let i = startIdx; i < rows.length; i++) {
+      const row = rows[i];
+      const text = row.text.trim();
+      if (STOP_RE.test(text)) break;
+      const sec = SEC_RE.exec(text);
+      if (sec) {
+        holder = sec[1] ? sec[1].trim() : holder;
+        section = /^payments/i.test(sec[2]) ? 'Payments, Credits and Adjustments' : sec[2].replace(/\s+/g, ' ');
+        continue;
+      }
+      const items = row.items.filter((it) => it.text.trim());
+      if (!items.length || /^total\b/i.test(text) || HEAD_RE.test(text)) continue;
+      // Interest Charged lines have no dates: "Interest Charge on Purchases $4.12"
+      if (/^Interest\s+Charged$/i.test(section)) {
+        const m = /^(Interest\s+Charge\s+on\s+.+?)\s+\$?([\d,]+\.\d{2})$/i.exec(text);
+        if (m && money(m[2]) > 0 && closingRaw) {
+          txns.push({ dateRaw: closingRaw, description: m[1], type: 'Debit', amount: -money(m[2]), balance: null,
+            section: 'Interest Charged', signSource: 'exact', checkNumber: '', src: srcOf(row) });
+        }
+        continue;
+      }
+      const dates = [];
+      let k = 0;
+      while (k < items.length && dates.length < 2 && MD.test(items[k].text.trim())) dates.push(items[k++].text.trim());
+      if (!dates.length) continue;
+      const amt = tailAmount(items);
+      if (!amt || amt.cut <= k) continue;
+      const description = items.slice(k, amt.cut).map((it) => it.text.trim()).join(' ').replace(/\s+/g, ' ').trim();
+      // Statement sign is the issuer's view: a charge is +, a payment/credit −.
+      const isCredit = amt.value < 0;
+      const secName = holder && /^Transactions$/i.test(section) ? `Transactions · ${holder}` : section;
+      txns.push({
+        dateRaw: dates[0], // transaction date
+        description,
+        type: isCredit ? 'Credit' : 'Debit',
+        amount: isCredit ? Math.abs(amt.value) : -Math.abs(amt.value),
+        balance: null,
+        section: secName,
+        signSource: 'exact',
+        checkNumber: '',
+        src: srcOf(row),
+      });
+    }
+    if (!txns.length) return null;
+    // Account Summary (page 1): read only the label's own item and what follows it.
+    const summary = {};
+    const LABELS = {
+      'previous balance': 'prev', 'payments': 'pay', 'other credits': 'cred', 'transactions': 'txn',
+      'cash advances': 'cash', 'fees charged': 'fees', 'interest charged': 'int', 'new balance': 'new',
+    };
+    for (let i = 0; i < startIdx; i++) {
+      const items = rows[i].items.filter((it) => it.text.trim());
+      for (let k = 0; k < items.length; k++) {
+        const key = LABELS[items[k].text.trim().toLowerCase()];
+        if (!key || summary[key] !== undefined) continue;
+        const after = items.slice(k + 1);
+        if (!after.length || after.length > 2) continue;
+        const amt = tailAmount(after);
+        if (amt && amt.cut === 0) summary[key] = amt.value;
+        else if (amt && amt.cut === 1 && /^[-+=]$/.test(after[0].text.trim())) summary[key] = amt.value;
+      }
+    }
+    const totals = {};
+    const r2 = (n) => Math.round(n * 100) / 100;
+    if (summary.prev !== undefined) totals.beginningBalance = summary.prev;
+    if (summary.new !== undefined) totals.endingBalance = summary.new;
+    if (summary.pay !== undefined || summary.cred !== undefined) {
+      totals.totalCredits = r2(Math.abs(summary.pay || 0) + Math.abs(summary.cred || 0));
+    }
+    if (['txn', 'cash', 'fees', 'int'].some((k) => summary[k] !== undefined)) {
+      totals.totalDebits = r2(['txn', 'cash', 'fees', 'int'].reduce((a, k) => a + Math.abs(summary[k] || 0), 0));
+    }
+    return { txns, totals };
+  }
+
+  // ==========================================================================
   // Citi card statements (Costco Anywhere Visa and other Citi cards)
   // ==========================================================================
   // Layout: "Sale Date | Post Date | Description | Amount", credits printed
@@ -4980,8 +5097,15 @@ window.__ENG_BEST_TRAINEDDATA_B64__="H4sICDJv42QAA2VuZy50cmFpbmVkZGF0YQDM/IWXXce
     // "Account Activity" list be read the right way round.
     const CC_EARLY_RE = /(minimum payment due|new balance total|credit limit|purchases and other charges|payments and other credits|cash advance activity|balance transfer activity)/i;
     const isCardStatement = CC_EARLY_RE.test(frontMatterText) || CC_EARLY_RE.test(fullText.slice(0, 3000));
-    const citi = readCitiCard(rows, bank, fullText);
-    if (citi) Object.assign(statedTotals, citi.totals);
+    const citi = readCitiCard(rows, bank, fullText) || readCapOneCard(rows, bank, fullText);
+    if (citi) {
+      // A card reader's own summary replaces the general scan's guesses
+      // (which, beside a payment-info column, can mistake the credit limit
+      // for a total).
+      for (const key of ['beginningBalance', 'endingBalance', 'totalCredits', 'totalDebits']) {
+        if (citi.totals[key] !== undefined) statedTotals[key] = citi.totals[key];
+      }
+    }
     const rawTxns = citi ? citi.txns : extractTransactions(rows, bank, { isCreditCard: isCardStatement });
 
     let transactions = rawTxns.map((tx) => {
