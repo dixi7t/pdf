@@ -2598,6 +2598,10 @@ window.__ENG_BEST_TRAINEDDATA_B64__="H4sICDJv42QAA2VuZy50cmFpbmVkZGF0YQDM/IWXXce
     { name: 'PNC Bank', re: /\bpnc\b/i },
     { name: 'Capital One', re: /capital one/i },
     { name: 'Truist', re: /\btruist\b/i },
+    // The legal footer ('Santander Bank, N.A. is a Member FDIC ...') is the
+    // only place some pages name the bank, after transaction text that can
+    // mention other institutions, so this one wins wherever it appears.
+    { name: 'Santander Bank', re: /santander\s+bank,\s*n\.?a\.?|santanderbank\.com/i, override: true },
     { name: 'Regions Bank', re: /regions bank/i },
     { name: 'Southern Bank', re: /southern bank/i },
     { name: 'Hanover Bank', re: /hanover\s*bank/i },
@@ -2619,6 +2623,7 @@ window.__ENG_BEST_TRAINEDDATA_B64__="H4sICDJv42QAA2VuZy50cmFpbmVkZGF0YQDM/IWXXce
     // transaction text (an M&T statement full of "AMERICAN EXPRESS
     // SETTLEMENT" lines), so the earliest mention in the document wins —
     // not whichever signature happens to be listed first.
+    for (const sig of BANK_SIGNATURES) if (sig.override && sig.re.test(fullText)) return sig.name;
     let best = null;
     for (const sig of BANK_SIGNATURES) {
       const m = sig.re.exec(fullText);
@@ -3182,6 +3187,7 @@ window.__ENG_BEST_TRAINEDDATA_B64__="H4sICDJv42QAA2VuZy50cmFpbmVkZGF0YQDM/IWXXce
     /service charge summary/i,
     /^account summary\b/i,
     /^checks cleared\b/i,
+    /^checks posted\b/i, // Santander: check grid repeating rows already in Account Activity
     /summary of checks written/i,
     /overdraft protection/i,
     /how to balance your account/i,
@@ -3286,6 +3292,28 @@ window.__ENG_BEST_TRAINEDDATA_B64__="H4sICDJv42QAA2VuZy50cmFpbmVkZGF0YQDM/IWXXce
     const a = Number(m[1]);
     const b = Number(m[2]);
     return a >= 1 && a <= 12 && b >= 1 && b <= 31;
+  }
+
+  // Santander prints "07-01 CHECK 000000000670" as ONE text item, so the date
+  // never stands alone and the row is not recognised as dated. Split a leading
+  // date off the first item (only on rows that carry an amount, so headings
+  // and prose that happen to start with digits are left alone).
+  function splitMergedDateItem(row) {
+    const first = row.items[0];
+    if (!first || !row.items.some((it, i) => i > 0 && isAmountToken(it.text))) return row;
+    const m = /^(\d{1,2}[\/\-]\d{1,2}(?:[\/\-]\d{2,4})?)\s+(\S.*)$/.exec(first.text.trim());
+    if (!m || !spanIsPlausibleDate(m[1])) return row;
+    const total = first.text.length || 1;
+    const w = first.width > 0 ? first.width : 0;
+    const dateW = w * (m[1].length / total);
+    const dateItem = Object.assign({}, first, { text: m[1], width: dateW });
+    const restItem = Object.assign({}, first, {
+      text: m[2],
+      x: first.x + w * ((total - m[2].length) / total),
+      width: w * (m[2].length / total),
+    });
+    const items = [dateItem, restItem].concat(row.items.slice(1));
+    return Object.assign({}, row, { items, text: items.map((it) => it.text).join(' ').replace(/\s+/g, ' ').trim() });
   }
 
   function explodeMultiRecordRow(row) {
@@ -3691,6 +3719,10 @@ window.__ENG_BEST_TRAINEDDATA_B64__="H4sICDJv42QAA2VuZy50cmFpbmVkZGF0YQDM/IWXXce
     return new Set(row.items.map((it) => classifyHeaderItem(it.text)).filter(Boolean)).size >= 3;
   }
   function isNonTxnTitle(row) {
+    // A row with exactly one date and both an amount and a running balance is
+    // a transaction even if its description contains a blocked phrase
+    // ("07-20 OVERDRAFT PROTECTION TRANSFER FROM 9777207165  $465.19  $3,893.33").
+    if (findDateSpans(row).length === 1 && row.items.filter((it) => isAmountToken(it.text)).length >= 2) return false;
     return matchesAny(row.text, NON_TXN_SECTION_HEADERS) && !looksLikeColumnHeaderRow(row);
   }
 
@@ -3769,7 +3801,12 @@ window.__ENG_BEST_TRAINEDDATA_B64__="H4sICDJv42QAA2VuZy50cmFpbmVkZGF0YQDM/IWXXce
     // Expand any physical row that actually packs multiple record-blocks
     // side by side (see explodeMultiRecordRow) into separate rows first.
     const expandedRows = [];
-    for (const row of stripTotalsRail(rows)) expandedRows.push(...explodeMultiRecordRow(row));
+    for (const row of stripTotalsRail(rows)) {
+      // Check-image captions ("1911096338 # 670 07/01/26 $1,488.02") label
+      // the scanned cheque pages and repeat checks already in the activity.
+      if (/^\s*\d{6,}\s*#\s*\d+\s+\d{1,2}\/\d{1,2}\/\d{2,4}\s+\$?[\d,]+\.\d{2}\b/.test(row.text)) continue;
+      expandedRows.push(...explodeMultiRecordRow(splitMergedDateItem(row)));
+    }
     rows = expandedRows;
 
     // ---- Row geometry (bank-agnostic wrapped-description handling) --------
