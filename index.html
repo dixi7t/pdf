@@ -4938,6 +4938,185 @@ window.__ENG_BEST_TRAINEDDATA_B64__="H4sICDJv42QAA2VuZy50cmFpbmVkZGF0YQDM/IWXXce
     return { txns, totals };
   }
 
+  // ==========================================================================
+  // Card statements with a "Trans Date | Post Date | Description | Amount"
+  // list (Capital One Spark and other Capital One cards, and issuers that use
+  // the same shape: Bank of America, U.S. Bank, Wells Fargo, Barclays ...)
+  // ==========================================================================
+  // Rules shared by these layouts:
+  //  * a line is one card transaction: one or two dates ("Jan 5", "01/05",
+  //    "01/05/26"), the merchant, then the amount at the right;
+  //  * a credit (payment, refund) carries a minus sign, which may be its own
+  //    glyph with a space before the "$" ("- $1,000.00"), or a "CR" suffix,
+  //    or parentheses; a charge is unsigned or "+";
+  //  * when a layout prints two amount columns (Credits | Charges) the column
+  //    under each amount decides its side;
+  //  * section titles may carry the cardholder: "JOHN DOE #1234: Transactions";
+  //  * "Total ..." lines, the year-to-date box and the interest calculation
+  //    table are not transactions; an undated "Interest Charge on Purchases
+  //    $12.34" line is, on the closing date.
+  // The account summary (Previous Balance, Payments, Other Credits,
+  // Transactions, Cash Advances, Fees Charged, Interest Charged, New Balance)
+  // gives the totals the lines must reconcile to. Returns null when the
+  // statement is not a card statement in this shape, or when its lines do not
+  // reconcile to a summary it printed; the general reader then takes over.
+  function readCardStatement(rows, bank, fullText, range) {
+    const head = fullText.slice(0, 5000);
+    if (!/(minimum payment due|credit limit|new balance|payment due date)/i.test(head)) return null;
+    const HEADER_RE = /\b(?:Trans(?:action)?\.?|Sale|Post(?:ing|ed)?)\s+Date\b.*\b(?:Description|Merchant|Transaction Details?)\b.*\b(?:Amount|Charges?|Credits?)\b/i;
+    const startIdx = rows.findIndex((r) => HEADER_RE.test(r.text));
+    if (startIdx < 0) return null;
+    // a "Reference Number" column sits between the dates and the merchant: keep it out of the description
+    const refColumn = /\bReference(?: Number| No\.?)?\b.*\b(?:Description|Merchant)\b/i.test(rows[startIdx].text);
+    const twoDateHeader = /\b(?:Trans(?:action)?\.?|Sale)\s+Date\b.*\bPost(?:ing|ed)?\s+Date\b/i.test(rows[startIdx].text);
+
+    const MON = '(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\\.?';
+    const DATE = `(?:${MON}\\s+\\d{1,2}|\\d{1,2}\\/\\d{1,2}(?:\\/\\d{2,4})?)`;
+    const AMT = '(\\(?[-+−–]?\\s?\\$?\\s?[\\d,]*\\d\\.\\d{2}\\)?(?:\\s?CR)?-?)';
+    const TXN_RE = new RegExp(`^(${DATE})(?:\\s+(${DATE}))?\\s+(.*?)\\s+${AMT}$`, 'i');
+    const UNDATED_INTEREST_RE = new RegExp(`^((?:Interest Charge(?:d)? on|Interest on|Purchase Interest|Cash Advance Interest|Interest Charge)\\b.*?)\\s+${AMT}$`, 'i');
+    const STOP_RE = /^(Interest Charge Calculation|(?:\d{4}\s+)?Totals? Year[- ]to[- ]Date|Your Annual Percentage Rate|Annual Percentage Rate \(APR\)|Type of Balance\b)/i;
+    const TOTAL_RE = /(^|:\s*)Total\b/i;
+    const SECTION_RE = /^(?:(.+?):\s+)?((?:Payments?|Credits?|Other Credits|Refunds?|Returns?|Adjustments?|Transactions|Purchases?|New Charges|Other Charges|Standard Purchases|Cash Advances?|Balance Transfers?|Fees(?: Charged)?|Interest Charged?)(?:[ ,]+(?:and|&|Other|Credits?|Adjustments?|Payments?|Charges?|Purchases?|Advances?|Transfers?|Debits?|Fees)\b)*(?:,?\s*cont(?:'|’)?d|,?\s*continued)?)$/i;
+    const parseAmt = (t) => {
+      const s = t.replace(/[−–]/g, '-');
+      const neg = /^\(.*\)$/.test(s.replace(/\s?CR$/i, '')) || /^-/.test(s) || /CR$/i.test(s) || /\d-$/.test(s);
+      const v = parseFloat(s.replace(/[^\d.]/g, ''));
+      return { value: v, credit: neg, explicit: neg || /^\+/.test(s) };
+    };
+    // Two amount columns (Credits | Charges): remember where each sits.
+    const colX = {};
+    const readHeaderColumns = (row) => {
+      for (const it of row.raw || row.items || []) {
+        const t = it.text.trim();
+        const mid = it.x + (it.width || 0) / 2;
+        if (/^(Payments?\s*(?:&|and)\s*)?Credits?$/i.test(t)) colX.credit = mid;
+        else if (/^(Charges?|Debits?|Purchases?(?:\s*(?:&|and)\s*(?:Advances|Debits))?)$/i.test(t)) colX.charge = mid;
+      }
+    };
+    readHeaderColumns(rows[startIdx]);
+    const amountX = (row) => {
+      const its = row.raw || row.items || [];
+      const last = its[its.length - 1];
+      return last ? last.x + (last.width || 0) / 2 : null;
+    };
+
+    let sectionTitle = '', sectionKind = 'charges', holder = '';
+    let descX = null;
+    const txns = [];
+    const kindOf = (title) => /^(payments?|credits?|other credits|refunds?|returns?|adjustments?)\b/i.test(title) ? 'credits'
+      : /^fees/i.test(title) ? 'fees' : /^interest/i.test(title) ? 'interest' : 'charges';
+    const takeSection = (text) => {
+      const sec = SECTION_RE.exec(text);
+      if (!sec || TOTAL_RE.test(text)) return false;
+      sectionTitle = sec[2].replace(/,?\s*(cont(?:'|’)?d|continued)$/i, '').trim();
+      sectionKind = kindOf(sectionTitle);
+      holder = sec[1] ? sec[1].trim() : '';   // an account-level section (Fees, Interest) names no cardholder
+      return true;
+    };
+    const closing = range && range.end ? `${range.end.m}/${range.end.d}/${range.end.y}` : '';
+    // the first section title usually sits just above the first column header
+    for (let i = Math.max(0, startIdx - 3); i < rows.length; i++) {
+      const row = rows[i];
+      const text = row.text.replace(/\s+/g, ' ').trim();
+      if (!text) continue;
+      if (i < startIdx) { takeSection(text); continue; }
+      if (STOP_RE.test(text)) break;
+      if (HEADER_RE.test(text)) { readHeaderColumns(row); continue; }
+      if (takeSection(text)) continue;
+      if (TOTAL_RE.test(text)) continue;
+      const m = TXN_RE.exec(text);
+      if (m && !/^(page|statement|closing|opening)\b/i.test(m[3])) {
+        const a = parseAmt(m[4]);
+        let credit = a.credit;
+        if (!a.explicit && colX.credit != null && colX.charge != null) {
+          const x = amountX(row);
+          if (x != null) credit = Math.abs(x - colX.credit) < Math.abs(x - colX.charge);
+        }
+        const its = row.raw || row.items || [];
+        if (descX == null) {
+          const d = its.find((it) => !new RegExp(`^${DATE}$`, 'i').test(it.text.trim()));
+          if (d) descX = d.x;
+        }
+        txns.push({
+          dateRaw: m[2] || m[1],   // the post date, as the bank feed shows it
+          description: (refColumn ? m[3].replace(/^[A-Z0-9]*\d[A-Z0-9]{3,}\s+(?=\S)/i, '') : m[3]).replace(/\s+/g, ' ').trim(),
+          value: a.value, credit, explicit: a.explicit || (colX.credit != null && colX.charge != null),
+          sectionTitle, sectionKind, holder, row,
+        });
+        continue;
+      }
+      const ui = sectionKind === 'interest' ? UNDATED_INTEREST_RE.exec(text) : null;
+      if (ui && closing) {
+        const a = parseAmt(ui[2]);
+        if (a.value > 0) txns.push({ dateRaw: closing, description: ui[1].trim(), value: a.value, credit: a.credit, explicit: a.explicit, sectionTitle, sectionKind, holder, row });
+        continue;
+      }
+      // A merchant name that wraps onto the next line: no date, no amount, starting under the description column.
+      const prev = txns[txns.length - 1];
+      const its = row.raw || row.items || [];
+      if (prev && prev.row === rows[i - 1] && descX != null && its.length && Math.abs(its[0].x - descX) < 12 &&
+          !/\$?\d[\d,]*\.\d{2}\b/.test(text) && text.length < 80) {
+        prev.description += ' ' + text;
+      }
+    }
+    if (!txns.length) return null;
+
+    // A section that never prints a sign is all one side: payments/credits in, everything else out.
+    const signedSections = new Set(txns.filter((t) => t.explicit).map((t) => t.sectionTitle + '|' + t.holder));
+    const out = txns.map((t) => {
+      const credit = t.explicit || signedSections.has(t.sectionTitle + '|' + t.holder) ? t.credit : t.sectionKind === 'credits';
+      const label = t.sectionTitle || 'Transactions';
+      return {
+        dateRaw: t.dateRaw,
+        description: t.description,
+        type: credit ? 'Credit' : 'Debit',
+        amount: credit ? Math.abs(t.value) : -Math.abs(t.value),
+        balance: null,
+        section: t.holder ? `${label} · ${t.holder}` : label,
+        signSource: 'exact',
+        checkNumber: '',
+        src: window.SSX && window.SSX.srcBox ? window.SSX.srcBox([t.row]) : undefined,
+      };
+    });
+
+    // Account summary: only the text before the transaction list, so the
+    // "Total Transactions for This Period" lines are never read as the summary.
+    const front = rows.slice(0, startIdx).map((r) => r.text).join('\n');
+    const M = '\\s*([-+−–=]?)\\s*\\$\\s?([\\d,]+\\.\\d{2})';
+    const grab = (label) => {
+      const m = new RegExp(`\\b${label}${M}`, 'i').exec(front);
+      return m ? { sign: m[1], v: parseFloat(m[2].replace(/,/g, '')) } : null;
+    };
+    const sum = (labels) => {
+      let found = false, s = 0;
+      for (const l of labels) { const g = grab(l); if (g) { found = true; s += g.v; } }
+      return found ? Math.round(s * 100) / 100 : null;
+    };
+    // every key is set, so these replace whatever the general summary scan guessed
+    const totals = { beginningBalance: undefined, endingBalance: undefined, totalCredits: undefined, totalDebits: undefined };
+    const prevBal = grab('(?:Previous|Beginning|Opening) Balance');
+    const newBal = grab('New Balance(?: Total)?');
+    if (prevBal && newBal) {
+      const payAndCredits = grab('Payments?(?:,)? (?:and|&) (?:Other )?Credits');
+      const credits = payAndCredits ? payAndCredits.v : sum(['Payments?', '(?:Other )?Credits']);
+      const debits = sum(['Transactions', 'Purchases(?: and (?:Other Charges|Adjustments))?', 'New Charges', 'Cash Advances?', 'Balance Transfers?', 'Fees(?: Charged)?', 'Interest(?: Charged)?']);
+      totals.beginningBalance = (/[-−–]/.test(prevBal.sign) ? -1 : 1) * prevBal.v;
+      totals.endingBalance = (/[-−–]/.test(newBal.sign) ? -1 : 1) * newBal.v;
+      if (credits != null && debits != null &&
+          Math.abs(totals.beginningBalance - credits + debits - totals.endingBalance) < 0.02) {
+        totals.totalCredits = credits;
+        totals.totalDebits = debits;
+      }
+    }
+    const inSum = Math.round(out.filter((t) => t.type === 'Credit').reduce((s, t) => s + t.amount, 0) * 100) / 100;
+    const outSum = Math.round(out.filter((t) => t.type === 'Debit').reduce((s, t) => s - t.amount, 0) * 100) / 100;
+    const reconciles = totals.totalCredits != null && Math.abs(inSum - totals.totalCredits) < 0.02 && Math.abs(outSum - totals.totalDebits) < 0.02;
+    // Without a two-date header, take the lines only when they prove themselves against the printed summary.
+    if (!reconciles && (!twoDateHeader || totals.totalCredits != null)) return null;
+    return { txns: out, totals };
+  }
+
   async function parseRowsToResult(file, rows, usedOcr, log) {
     rows = stripBarcodeGlyphs(rows);
     const fullText = rows.map((r) => r.text).join('\n');
@@ -4980,9 +5159,9 @@ window.__ENG_BEST_TRAINEDDATA_B64__="H4sICDJv42QAA2VuZy50cmFpbmVkZGF0YQDM/IWXXce
     // "Account Activity" list be read the right way round.
     const CC_EARLY_RE = /(minimum payment due|new balance total|credit limit|purchases and other charges|payments and other credits|cash advance activity|balance transfer activity)/i;
     const isCardStatement = CC_EARLY_RE.test(frontMatterText) || CC_EARLY_RE.test(fullText.slice(0, 3000));
-    const citi = readCitiCard(rows, bank, fullText);
-    if (citi) Object.assign(statedTotals, citi.totals);
-    const rawTxns = citi ? citi.txns : extractTransactions(rows, bank, { isCreditCard: isCardStatement });
+    const card = readCitiCard(rows, bank, fullText) || readCardStatement(rows, bank, fullText, range);
+    if (card) Object.assign(statedTotals, card.totals);
+    const rawTxns = card ? card.txns : extractTransactions(rows, bank, { isCreditCard: isCardStatement });
 
     let transactions = rawTxns.map((tx) => {
       const d = normalizeTxnDate(tx.dateRaw, range);
