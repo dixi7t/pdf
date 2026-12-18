@@ -7704,6 +7704,286 @@ window.__ENG_BEST_TRAINEDDATA_B64__="H4sICDJv42QAA2VuZy50cmFpbmVkZGF0YQDM/IWXXce
   }
 
   // ==========================================================================
+  // 7c-2. SUMMARY BY ACCOUNT — grouped Excel report (Account → Vendor → Date)
+  // ==========================================================================
+  // One workbook with Excel's own 1/2/3 outline: level 1 = account
+  // (category) totals, level 2 = vendor subtotals, level 3 = transactions.
+  // From / To cells (default: first and last transaction date) drive every
+  // count and total through COUNTIFS/SUMIFS, and transactions outside the
+  // period are greyed out by conditional formatting. Sheet 2 holds the
+  // original: every PDF page as a picture, or the client's spreadsheet rows.
+  // SheetJS (community) cannot write fills, conditional formats or pictures,
+  // so this workbook's XML is written directly and zipped with JSZip.
+  const ACCOUNT_SUMMARY_EXCLUDED = ['Card Payments', 'Deposits & Income'];
+
+  function xmlEsc(v) {
+    return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+      .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
+  }
+  function excelSerial(iso) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso || '');
+    if (!m) return null;
+    return Math.round((Date.UTC(+m[1], +m[2] - 1, +m[3]) - Date.UTC(1899, 11, 30)) / 86400000);
+  }
+  function txIso(tx) {
+    if (tx.dateISO) return tx.dateISO;
+    const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(String(tx.date || '').trim());
+    return m ? `${m[3]}-${m[1].padStart(2, '0')}-${m[2].padStart(2, '0')}` : '';
+  }
+  function colName(n) { let s = ''; for (n++; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + ((n - 1) % 26)) + s; return s; }
+
+  // A tiny cell writer: c(ref, value, style, formula)
+  function xCell(ref, v, s, f) {
+    const st = s ? ` s="${s}"` : '';
+    if (f) return `<c r="${ref}"${st}>${f ? `<f>${xmlEsc(f)}</f>` : ''}${v != null && v !== '' ? `<v>${v}</v>` : ''}</c>`;
+    if (v == null || v === '') return s ? `<c r="${ref}"${st}/>` : '';
+    if (typeof v === 'number') return `<c r="${ref}"${st}><v>${v}</v></c>`;
+    return `<c r="${ref}"${st} t="inlineStr"><is><t xml:space="preserve">${xmlEsc(v)}</t></is></c>`;
+  }
+
+  const ACCT_STYLES = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+<numFmts count="2"><numFmt numFmtId="164" formatCode="mm/dd/yyyy"/><numFmt numFmtId="165" formatCode="#,##0.00;(#,##0.00)"/></numFmts>
+<fonts count="9">
+<font><sz val="11"/><name val="Calibri"/></font>
+<font><b/><sz val="14"/><name val="Calibri"/></font>
+<font><b/><sz val="11"/><name val="Calibri"/></font>
+<font><b/><sz val="11"/><color rgb="FF0000FF"/><name val="Calibri"/></font>
+<font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>
+<font><b/><i/><sz val="11"/><name val="Calibri"/></font>
+<font><i/><sz val="9"/><color rgb="FF808080"/><name val="Calibri"/></font>
+<font><b/><sz val="11"/><color rgb="FF1F4E78"/><name val="Calibri"/></font>
+<font><b/><sz val="12"/><name val="Calibri"/></font>
+</fonts>
+<fills count="5"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>
+<fill><patternFill patternType="solid"><fgColor rgb="FF1F4E78"/><bgColor indexed="64"/></patternFill></fill>
+<fill><patternFill patternType="solid"><fgColor rgb="FFDDEBF7"/><bgColor indexed="64"/></patternFill></fill>
+<fill><patternFill patternType="solid"><fgColor rgb="FFF2F2F2"/><bgColor indexed="64"/></patternFill></fill></fills>
+<borders count="3"><border><left/><right/><top/><bottom/><diagonal/></border>
+<border><left style="thin"/><right style="thin"/><top style="thin"/><bottom style="thin"/><diagonal/></border>
+<border><left/><right/><top style="thin"/><bottom style="double"/><diagonal/></border></borders>
+<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+<cellXfs count="20">
+<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>
+<xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="right"/></xf>
+<xf numFmtId="164" fontId="3" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center"/></xf>
+<xf numFmtId="0" fontId="4" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment horizontal="center"/></xf>
+<xf numFmtId="0" fontId="2" fillId="3" borderId="0" xfId="0" applyFont="1" applyFill="1"/>
+<xf numFmtId="0" fontId="2" fillId="3" borderId="0" xfId="0" applyFont="1" applyFill="1"/>
+<xf numFmtId="165" fontId="2" fillId="3" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1"/>
+<xf numFmtId="0" fontId="5" fillId="4" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment indent="1"/></xf>
+<xf numFmtId="0" fontId="0" fillId="4" borderId="0" xfId="0" applyFill="1"/>
+<xf numFmtId="165" fontId="0" fillId="4" borderId="0" xfId="0" applyNumberFormat="1" applyFill="1"/>
+<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyAlignment="1"><alignment horizontal="left" indent="2"/></xf>
+<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+<xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
+<xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1"/>
+<xf numFmtId="0" fontId="2" fillId="0" borderId="2" xfId="0" applyFont="1" applyBorder="1"/>
+<xf numFmtId="165" fontId="2" fillId="0" borderId="2" xfId="0" applyNumberFormat="1" applyFont="1" applyBorder="1"/>
+<xf numFmtId="0" fontId="6" fillId="0" borderId="0" xfId="0" applyFont="1"/>
+<xf numFmtId="0" fontId="7" fillId="0" borderId="0" xfId="0" applyFont="1"/>
+<xf numFmtId="0" fontId="8" fillId="0" borderId="0" xfId="0" applyFont="1"/>
+</cellXfs>
+<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
+<dxfs count="1"><dxf><font><strike/><color rgb="FFBFBFBF"/></font></dxf></dxfs>
+</styleSheet>`;
+
+  function buildAccountSummarySheetXml(f) {
+    const s = f.summary || {};
+    const isCard = !!(s.isCreditCard || (f.metadata && f.metadata.account_type === 'CREDITCARD'));
+    const txns = (f.transactions || []).filter((tx) => excelSerial(txIso(tx)) != null);
+    const groups = buildPivot(txns, 'category');
+    // money out reads as a positive expense, money in (payments, refunds) negative
+    const shown = (tx) => round2(-tx.amount);
+    const member = (tx) => tx.member || tx.cardholder || ((String(tx.section || '').split('·')[1] || '').trim());
+    const serials = txns.map((tx) => excelSerial(txIso(tx))).sort((a, b) => a - b);
+    const from = serials[0], to = serials[serials.length - 1];
+    const years = [...new Set(txns.map((tx) => txIso(tx).slice(0, 4)))].sort();
+    const title = `${isCard ? 'Credit Card' : 'Bank'} Summary by Account - ${years.length > 1 ? years[0] + '–' + years[years.length - 1] : years[0] || ''}`;
+
+    // plan rows first so formula ranges are known
+    const plan = [];
+    for (const g of groups) {
+      const vendors = new Map();
+      for (const tx of g.transactions) {
+        const v = normalizeVendorName(tx.description);
+        if (!vendors.has(v)) vendors.set(v, []);
+        vendors.get(v).push(tx);
+      }
+      const vlist = [...vendors.entries()].map(([name, list]) => ({
+        name, list: list.slice().sort((a, b) => txIso(a).localeCompare(txIso(b))),
+        total: round2(list.reduce((t, x) => t + shown(x), 0)),
+      })).sort((a, b) => Math.abs(b.total) - Math.abs(a.total));
+      plan.push({ cat: g.key, vlist, count: g.transactions.length, total: round2(g.transactions.reduce((t, x) => t + shown(x), 0)) });
+    }
+    plan.sort((a, b) => (ACCOUNT_SUMMARY_EXCLUDED.includes(a.cat) - ACCOUNT_SUMMARY_EXCLUDED.includes(b.cat)) || a.cat.localeCompare(b.cat));
+    const firstRow = 5;
+    const lastRow = firstRow - 1 + plan.reduce((n, p) => n + 1 + p.vlist.reduce((m, v) => m + 1 + v.list.length, 0), 0);
+    const R = (col) => `$${col}$${firstRow}:$${col}$${lastRow}`;
+    const q = (t) => String(t).replace(/"/g, '""');
+    const period = `${R('H')},">="&$E$1,${R('H')},"<="&$E$2`;
+
+    const rows = [];
+    const row = (r, cells, attrs) => rows.push(`<row r="${r}"${attrs || ''}>${cells.join('')}</row>`);
+    row(1, [xCell('A1', title, 1), xCell('D1', 'From', 2), xCell('E1', from, 3), xCell('F1', '← change the dates; every count and total follows', 17)]);
+    row(2, [xCell('D2', 'To', 2), xCell('E2', to, 3)]);
+    row(4, ['Account / Vendor / Date', 'Description', 'Member', '# Txns', 'Amount'].map((h, i) => xCell(`${colName(i)}4`, h, 4)));
+    let r = firstRow;
+    for (const p of plan) {
+      const k = q(p.cat);
+      row(r, [xCell(`A${r}`, p.cat.toUpperCase(), 5), xCell(`B${r}`, '', 5), xCell(`C${r}`, '', 5),
+        xCell(`D${r}`, p.count, 6, `COUNTIFS(${R('I')},"${k}",${period})`),
+        xCell(`E${r}`, p.total, 7, `SUMIFS(${R('E')},${R('I')},"${k}",${period})`)], ' collapsed="1"');
+      r++;
+      for (const v of p.vlist) {
+        const key = q(`${p.cat}|${v.name}`);
+        row(r, [xCell(`A${r}`, v.name, 8), xCell(`B${r}`, '', 9), xCell(`C${r}`, '', 9),
+          xCell(`D${r}`, v.list.length, 9, `COUNTIFS(${R('J')},"${key}",${period})`),
+          xCell(`E${r}`, v.total, 10, `SUMIFS(${R('E')},${R('J')},"${key}",${period})`)], ' outlineLevel="1" hidden="1" collapsed="1"');
+        r++;
+        for (const tx of v.list) {
+          const sd = excelSerial(txIso(tx));
+          row(r, [xCell(`A${r}`, sd, 11), xCell(`B${r}`, tx.description || '', 12), xCell(`C${r}`, member(tx), 12),
+            xCell(`E${r}`, shown(tx), 13), xCell(`H${r}`, sd, 0), xCell(`I${r}`, p.cat, 0), xCell(`J${r}`, `${p.cat}|${v.name}`, 0)],
+          ' outlineLevel="2" hidden="1"');
+          r++;
+        }
+      }
+    }
+    const tot = lastRow + 2;
+    const excl = ACCOUNT_SUMMARY_EXCLUDED.map((c) => `${R('I')},"<>${q(c)}"`).join(',');
+    const inTotal = plan.filter((p) => !ACCOUNT_SUMMARY_EXCLUDED.includes(p.cat));
+    row(tot, [xCell(`A${tot}`, 'TOTAL EXPENSES', 14), xCell(`B${tot}`, isCard ? '(payments excluded)' : '(deposits and card payments excluded)', 17),
+      xCell(`D${tot}`, inTotal.reduce((n, p) => n + p.count, 0), 15, `COUNTIFS(${excl},${R('I')},"<>",${period})`),
+      xCell(`E${tot}`, round2(inTotal.reduce((n, p) => n + p.total, 0)), 16, `SUMIFS(${R('E')},${excl},${R('I')},"<>",${period})`)]);
+
+    return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<sheetPr><outlinePr summaryBelow="0"/><pageSetUpPr fitToPage="1"/></sheetPr>
+<sheetViews><sheetView workbookViewId="0" tabSelected="1"><pane ySplit="4" topLeftCell="A5" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>
+<sheetFormatPr defaultRowHeight="15" outlineLevelRow="2"/>
+<cols><col min="1" max="1" width="40" customWidth="1"/><col min="2" max="2" width="44" customWidth="1"/><col min="3" max="3" width="16" customWidth="1"/>
+<col min="4" max="4" width="9" customWidth="1"/><col min="5" max="5" width="15" customWidth="1"/><col min="6" max="6" width="4" customWidth="1"/>
+<col min="8" max="10" width="12" hidden="1" customWidth="1"/></cols>
+<sheetData>${rows.join('')}</sheetData>
+<conditionalFormatting sqref="A${firstRow}:E${lastRow}"><cfRule type="expression" dxfId="0" priority="1"><formula>AND($H${firstRow}&lt;&gt;"",OR($H${firstRow}&lt;$E$1,$H${firstRow}&gt;$E$2))</formula></cfRule></conditionalFormatting>
+<pageMargins left="0.5" right="0.5" top="0.6" bottom="0.6" header="0.3" footer="0.3"/>
+<pageSetup orientation="landscape" fitToWidth="1" fitToHeight="0"/>
+</worksheet>`;
+  }
+
+  // Every PDF page as a JPEG picture (what a reviewer sees in the PDF itself).
+  async function renderPdfPagesForExcel(file) {
+    const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
+    const pages = [];
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const page = await pdf.getPage(i);
+      const vp = page.getViewport({ scale: 1.6 });
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.ceil(vp.width); canvas.height = Math.ceil(vp.height);
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({ canvasContext: ctx, viewport: vp }).promise;
+      const blob = await new Promise((res) => canvas.toBlob(res, 'image/jpeg', 0.85));
+      pages.push({ bytes: new Uint8Array(await blob.arrayBuffer()), w: canvas.width, h: canvas.height });
+      canvas.width = canvas.height = 0;
+    }
+    return pages;
+  }
+
+  function originalPagesSheet(fileName, pages) {
+    const rows = [`<row r="1">${xCell('A1', 'Original statement — every page of the PDF as it was received', 19)}</row>`,
+      `<row r="2">${xCell('A2', `Source file: ${fileName}  ·  ${pages.length} page${pages.length === 1 ? '' : 's'}`, 17)}</row>`];
+    const anchors = [];
+    let r = 4;                                 // 1-based row of the "Page n" label
+    pages.forEach((p, i) => {
+      rows.push(`<row r="${r}">${xCell(`A${r}`, `Page ${i + 1}`, 18)}</row>`);
+      const wpx = 816, hpx = Math.round(p.h * (wpx / p.w));   // 8.5in wide at 96 dpi
+      anchors.push({ row: r, wpx, hpx });      // picture starts on the row below the label (0-based = r)
+      r += Math.ceil(hpx / 20) + 3;
+    });
+    const drawing = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">${
+      anchors.map((a, i) => `<xdr:oneCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${a.row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:ext cx="${a.wpx * 9525}" cy="${a.hpx * 9525}"/><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="${i + 2}" name="Page ${i + 1}"/><xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="rId${i + 1}"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${a.wpx * 9525}" cy="${a.hpx * 9525}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic><xdr:clientData/></xdr:oneCellAnchor>`).join('')
+    }</xdr:wsDr>`;
+    const drawingRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${
+      pages.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/page${i + 1}.jpeg"/>`).join('')
+    }</Relationships>`;
+    const sheet = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><sheetViews><sheetView workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="15"/>
+<cols><col min="1" max="1" width="12" customWidth="1"/></cols>
+<sheetData>${rows.join('')}</sheetData>
+<pageMargins left="0.4" right="0.4" top="0.5" bottom="0.5" header="0.3" footer="0.3"/><pageSetup fitToWidth="1" fitToHeight="0"/>
+<drawing r:id="rId1"/></worksheet>`;
+    return { sheet, drawing, drawingRels };
+  }
+
+  // The client's own spreadsheet, values copied cell for cell (one sheet each).
+  async function originalSpreadsheetSheets(file) {
+    const wb = XLSX.read(await file.arrayBuffer(), { type: 'array', cellDates: true });
+    return wb.SheetNames.map((name) => {
+      const grid = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: true, defval: '' });
+      const rows = grid.map((cols, ri) => `<row r="${ri + 1}">${cols.map((v, ci) => {
+        const ref = `${colName(ci)}${ri + 1}`;
+        if (v instanceof Date && !isNaN(v)) return xCell(ref, Math.round((Date.UTC(v.getFullYear(), v.getMonth(), v.getDate()) - Date.UTC(1899, 11, 30)) / 86400000), 11);
+        return xCell(ref, typeof v === 'number' ? v : (v === '' ? null : String(v)), 0);
+      }).join('')}</row>`);
+      return { name, sheet: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="15"/><sheetData>${rows.join('')}</sheetData></worksheet>` };
+    });
+  }
+
+  async function buildAccountSummaryXlsx(f) {
+    const zip = new JSZip();
+    const sheets = [{ name: 'Summary by Account', xml: buildAccountSummarySheetXml(f) }];
+    let pdfPages = null;
+    const src = f._srcFile;
+    const fileName = (f.summary && f.summary.fileName) || (src && src.name) || 'statement';
+    if (src && f._kind === 'sheet') {
+      for (const o of await originalSpreadsheetSheets(src)) sheets.push({ name: `Original - ${o.name}`, xml: o.sheet });
+    } else if (src && f._kind !== 'ofx') {
+      const pages = await renderPdfPagesForExcel(src);
+      if (pages.length) {
+        const o = originalPagesSheet(fileName, pages);
+        pdfPages = { pages, o, index: sheets.length + 1 };
+        sheets.push({ name: 'Original Statement', xml: o.sheet });
+      }
+    }
+    const safeName = (n, i) => (n.replace(/[\\/?*[\]:]/g, ' ').slice(0, 31).trim() || `Sheet${i + 1}`);
+    const used = new Set();
+    sheets.forEach((sh, i) => { let n = safeName(sh.name, i), k = 2; while (used.has(n.toLowerCase())) n = `${safeName(sh.name, i).slice(0, 28)} ${k++}`; used.add(n.toLowerCase()); sh.name = n; });
+    sheets.forEach((sh, i) => zip.file(`xl/worksheets/sheet${i + 1}.xml`, sh.xml));
+    if (pdfPages) {
+      const n = pdfPages.index;
+      zip.file(`xl/worksheets/_rels/sheet${n}.xml.rels`, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/></Relationships>`);
+      zip.file('xl/drawings/drawing1.xml', pdfPages.o.drawing);
+      zip.file('xl/drawings/_rels/drawing1.xml.rels', pdfPages.o.drawingRels);
+      pdfPages.pages.forEach((p, i) => zip.file(`xl/media/page${i + 1}.jpeg`, p.bytes));
+    }
+    zip.file('[Content_Types].xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="jpeg" ContentType="image/jpeg"/>
+<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${
+      sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')
+    }${pdfPages ? '<Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>' : ''}</Types>`);
+    zip.file('_rels/.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`);
+    zip.file('xl/workbook.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><bookViews><workbookView activeTab="0"/></bookViews><sheets>${
+      sheets.map((sh, i) => `<sheet name="${xmlEsc(sh.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')
+    }</sheets><calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>`);
+    zip.file('xl/_rels/workbook.xml.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${
+      sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')
+    }<Relationship Id="rId${sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`);
+    zip.file('xl/styles.xml', ACCT_STYLES);
+    return zip.generateAsync({ type: 'blob', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', compression: 'DEFLATE' });
+  }
+
+  // ==========================================================================
   // 8. EXCEL EXPORT
   // ==========================================================================
 
@@ -8313,6 +8593,7 @@ window.__ENG_BEST_TRAINEDDATA_B64__="H4sICDJv42QAA2VuZy50cmFpbmVkZGF0YQDM/IWXXce
             <div class="dl-head">This statement</div>
             <button type="button" id="btn-xlsx" role="menuitem">Excel (.xlsx)</button>
             <button type="button" id="btn-csv" role="menuitem">CSV (.csv)</button>
+            <button type="button" id="btn-acct-xlsx" role="menuitem">Summary by account <span class="k">grouped .xlsx</span></button>
             <button type="button" id="btn-pivot-xlsx" role="menuitem">Vendor / category breakdown <span class="k">.xlsx</span></button>
             ${bulkFiles().length > 1 ? `
             <hr>
@@ -8370,6 +8651,18 @@ window.__ENG_BEST_TRAINEDDATA_B64__="H4sICDJv42QAA2VuZy50cmFpbmVkZGF0YQDM/IWXXce
     $('btn-xlsx').onclick = () => XLSX.writeFile(buildSingleWorkbook(f), baseFileName(s.fileName) + '.xlsx');
     $('btn-csv').onclick = () => downloadBlob(buildCSV(f.transactions), baseFileName(s.fileName) + '.csv', 'text/csv');
     $('btn-pivot-xlsx').onclick = () => XLSX.writeFile(buildPivotWorkbook(f.transactions), baseFileName(s.fileName) + '-by-vendor-category.xlsx');
+    $('btn-acct-xlsx').onclick = async () => {
+      const btn = $('btn-acct-xlsx');
+      const label = btn.innerHTML;
+      btn.disabled = true; btn.textContent = 'Preparing…';
+      try {
+        const blob = await buildAccountSummaryXlsx(f);
+        downloadBlob(blob, baseFileName(s.fileName) + '-summary-by-account.xlsx', blob.type);
+      } catch (e) {
+        console.error(e);
+        alert('Could not build the summary workbook: ' + e.message);
+      } finally { btn.disabled = false; btn.innerHTML = label; }
+    };
 
     // Split-button menu: ▾ opens it; any item runs its action and closes it;
     // "all statements" items delegate to the bulk actions.
