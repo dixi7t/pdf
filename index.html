@@ -4835,6 +4835,116 @@ window.__ENG_BEST_TRAINEDDATA_B64__="H4sICDJv42QAA2VuZy50cmFpbmVkZGF0YQDM/IWXXce
   }
 
   // ==========================================================================
+  // American Express card statements (personal and business: Blue Business
+  // Cash, Platinum, Gold, Delta, ...)
+  // ==========================================================================
+  // Every amount carries its own sign: payments and credits print "-$25.00",
+  // charges "$12.34" (Pay Over Time charges add a "⧫"). Rows start with
+  // "MM/DD/YY" ("*" = posting date) and the merchant's second line (phone,
+  // city code) sits on the next line with no date. The general reader read
+  // the section titles instead of these signs and got charges and payments
+  // the wrong way round, so Amex statements are read here.
+  // Summary: personal cards print three tiers (Pay In Full / Pay Over Time /
+  // Account Total) — the Account Total block is the one used; business cards
+  // print a single block.
+  function readAmexCard(rows, bank, fullText) {
+    if (bank !== 'American Express') return null;
+    const firstDetail = rows.findIndex((r) => /^Detail\b/i.test(r.text.trim()));
+    if (firstDetail < 0) return null;
+    const DATE = /^(\d{2}\/\d{2}\/\d{2})\*?$/;
+    const MONEY = /^([-+=]?)\s*\$([\d,]+\.\d{2})[⧫♦◆†‡*]*$/;
+    const money = (t) => parseFloat(t.replace(/[^\d.]/g, ''));
+    const srcOf = (row) => (window.SSX && window.SSX.srcBox ? window.SSX.srcBox([row]) : undefined);
+    const lastMoney = (items) => {
+      for (let k = items.length - 1; k >= 0; k--) {
+        const t = items[k].text.trim();
+        if (!t) continue;
+        const m = MONEY.exec(t);
+        if (!m) return null;
+        let sign = m[1];
+        if (!sign && k > 0 && /^[-+=]$/.test(items[k - 1].text.trim())) sign = items[k - 1].text.trim();
+        return { value: (sign === '-' ? -1 : 1) * money(m[2]), k };
+      }
+      return null;
+    };
+    const SEC_RE = /^(Payments|Credits|New Charges|Fees|Interest Charged|Other Account Activity)\b/i;
+    const STOP_RE = /^(\d{4}\s+Fees and Interest Totals|Interest Charge Calculation|About Trailing Interest|Information on Pay Over Time)\b/i;
+    const close = /Closing Date\s+(\d{2}\/\d{2}\/\d{2})/i.exec(fullText);
+    let section = 'Transactions';
+    const txns = [];
+    for (let i = firstDetail; i < rows.length; i++) {
+      const row = rows[i];
+      const text = row.text.trim();
+      if (STOP_RE.test(text)) break;
+      const items = row.items.filter((it) => it.text.trim());
+      if (!items.length) continue;
+      const dm = DATE.exec(items[0].text.trim());
+      if (!dm) {
+        const sec = SEC_RE.exec(text);
+        if (sec && !/^\S+\s+\$/.test(text) && !/^Total\b/i.test(text)) section = sec[1].replace(/\b\w/g, (c) => c.toUpperCase());
+        // "Interest Charge on Purchases $4.12" (no date) inside Interest Charged
+        if (/^Interest Charged$/i.test(section) && close) {
+          const m = /^(Interest Charge on .+?)\s+\$([\d,]+\.\d{2})[⧫]*$/i.exec(text);
+          if (m && money(m[2]) > 0) {
+            txns.push({ dateRaw: close[1], description: m[1], type: 'Debit', amount: -money(m[2]), balance: null,
+              section: 'Interest Charged', signSource: 'exact', checkNumber: '', src: srcOf(row) });
+          }
+        }
+        continue;
+      }
+      const amt = lastMoney(items);
+      if (!amt || amt.k < 2) continue;
+      const descItems = items.slice(1, amt.k).filter((it) => !/^[-+=]$/.test(it.text.trim()));
+      const description = descItems.map((it) => it.text.trim()).join(' ').replace(/\s+/g, ' ').trim();
+      if (!description) continue;
+      const isCredit = amt.value < 0;
+      txns.push({
+        dateRaw: dm[1],
+        description,
+        type: isCredit ? 'Credit' : 'Debit',
+        amount: isCredit ? Math.abs(amt.value) : -Math.abs(amt.value),
+        balance: null,
+        section: isCredit ? (/^Credits$/i.test(section) ? 'Credits' : /^Payments$/i.test(section) ? 'Payments' : 'Payments and Credits')
+          : (/^Fees$/i.test(section) ? 'Fees' : 'New Charges'),
+        signSource: 'exact',
+        checkNumber: '',
+        src: srcOf(row),
+      });
+    }
+    if (!txns.length) return null;
+    // Account Summary (before the first Detail block)
+    const LABELS = {
+      'previous balance': 'prev', 'payments/credits': 'pay', 'new charges': 'chg', 'fees': 'fees',
+      'interest charged': 'int', 'new balance': 'new',
+    };
+    let tier = {}, total = null;
+    for (let i = 0; i < firstDetail; i++) {
+      const items = rows[i].items.filter((it) => it.text.trim());
+      if (items.some((it) => /^Account Total$/i.test(it.text.trim()))) { total = {}; continue; }
+      for (let k = 0; k < items.length; k++) {
+        const key = LABELS[items[k].text.trim().toLowerCase()];
+        if (!key) continue;
+        const after = items.slice(k + 1);
+        if (!after.length || after.length > 2) continue;
+        const amt = lastMoney(after);
+        if (!amt) continue;
+        const into = total || tier;
+        if (into[key] === undefined) into[key] = amt.value;
+      }
+    }
+    const sum = total && total.prev !== undefined ? total : tier;
+    const totals = {};
+    const r2 = (n) => Math.round(n * 100) / 100;
+    if (sum.prev !== undefined) totals.beginningBalance = sum.prev;
+    if (sum.new !== undefined) totals.endingBalance = sum.new;
+    if (sum.pay !== undefined) totals.totalCredits = r2(Math.abs(sum.pay));
+    if (['chg', 'fees', 'int'].some((k) => sum[k] !== undefined)) {
+      totals.totalDebits = r2(['chg', 'fees', 'int'].reduce((a, k) => a + Math.abs(sum[k] || 0), 0));
+    }
+    return { txns, totals };
+  }
+
+  // ==========================================================================
   // Capital One card statements (Spark Cash / Spark Cash Select business cards)
   // ==========================================================================
   // Layout: "Trans Date | Post Date | Description | Amount" in blocks headed
@@ -5097,7 +5207,7 @@ window.__ENG_BEST_TRAINEDDATA_B64__="H4sICDJv42QAA2VuZy50cmFpbmVkZGF0YQDM/IWXXce
     // "Account Activity" list be read the right way round.
     const CC_EARLY_RE = /(minimum payment due|new balance total|credit limit|purchases and other charges|payments and other credits|cash advance activity|balance transfer activity)/i;
     const isCardStatement = CC_EARLY_RE.test(frontMatterText) || CC_EARLY_RE.test(fullText.slice(0, 3000));
-    const citi = readCitiCard(rows, bank, fullText) || readCapOneCard(rows, bank, fullText);
+    const citi = readCitiCard(rows, bank, fullText) || readCapOneCard(rows, bank, fullText) || readAmexCard(rows, bank, fullText);
     if (citi) {
       // A card reader's own summary replaces the general scan's guesses
       // (which, beside a payment-info column, can mistake the credit limit
@@ -6804,6 +6914,14 @@ window.__ENG_BEST_TRAINEDDATA_B64__="H4sICDJv42QAA2VuZy50cmFpbmVkZGF0YQDM/IWXXce
         const m = captionText.match(/(?:\*{2,}|x{2,}|\.{2,}|…|#|acct\.?|account(?:\s+(?:no\.?|number))?)\s*[:#]?\s*[*xX.…]*(\d{4,17})\b/i);
         if (m) sheetAcctNo = m[1];
       }
+      if (!sheetAcctNo) {
+        const m = captionText.match(/\b[xX*]{2,}(?:[-\s][xX*]{2,})*[-\s]?(\d{4,6})\b/);
+        if (m) sheetAcctNo = m[1];
+      }
+      if (!sheetHolder) {
+        const at = captions.findIndex((c) => /^prepared\s+for$/i.test(c));
+        if (at >= 0 && captions[at + 1] && !/\d/.test(captions[at + 1])) sheetHolder = captions[at + 1];
+      }
       if (!sheetHolder) {
         const m = captions[0].match(/^(.{3,60}?\b(?:LLC|L\.L\.C\.|INC\.?|CORP\.?|CORPORATION|CO\.|LTD\.?|LLP|PLLC|PC|P\.C\.|COMPANY|GROUP|TRUST)\b\.?)\s*(?:[—–|:-]|$)/i);
         if (m) sheetHolder = m[1].replace(/[,\s]+$/, '').trim();
@@ -6858,6 +6976,35 @@ window.__ENG_BEST_TRAINEDDATA_B64__="H4sICDJv42QAA2VuZy50cmFpbmVkZGF0YQDM/IWXXce
     const colOut = swapDebitCredit ? col.credit : col.debit;   // money out of the bank
     const colIn = swapDebitCredit ? col.debit : col.credit;    // money into the bank
 
+    // Card activity downloads (American Express "Transaction Details" /
+    // activity.xlsx / activity.csv, and other issuers' single-Amount exports)
+    // list charges as POSITIVE and payments/credits as NEGATIVE — the issuer's
+    // view. Read that way round, a card purchase is money out (Debit) and the
+    // payment money in (Credit), matching how card PDFs are converted.
+    const headerText = header.join(' | ').toLowerCase();
+    const isAmexExport = /appears on your statement as|extended details/.test(headerText) ||
+      /american express|\bamex\b|blue business|blue cash|platinum card|gold card|delta skymiles|marriott bonvoy|hilton honors/i.test(captionText);
+    let issuerSign = false;
+    if (col.amount !== undefined && col.debit === undefined && col.credit === undefined && col.type === undefined && col.balance === undefined) {
+      if (isAmexExport) issuerSign = true;
+      else {
+        // payments are the giveaway: "AUTOPAY PAYMENT RECEIVED - THANK YOU" negative, most other rows positive
+        let payNeg = 0, payPos = 0, otherPos = 0, otherNeg = 0;
+        for (let r = best.headerIdx + 1; r < best.grid.length; r++) {
+          const row = best.grid[r] || [];
+          if (!cellToYYYYMMDD(row[col.date])) continue;
+          const v = cellToNumber(row[col.amount]);
+          if (!v) continue;
+          const d = col.desc !== undefined ? String(row[col.desc] || '') : '';
+          if (/\b(payment\s+(received|thank\s+you)|thank\s+you|autopay\s+payment|online\s+payment|mobile\s+pa?ymt|payment\s*-\s*thank)/i.test(d)) { if (v < 0) payNeg++; else payPos++; }
+          else if (v > 0) otherPos++; else otherNeg++;
+        }
+        issuerSign = payNeg > 0 && payPos === 0 && otherPos > otherNeg * 2;
+      }
+      if (issuerSign) log('  ↳ card activity export: positive amounts are charges, negative are payments/credits');
+    }
+    if (isAmexExport && !sheetBank) sheetBank = 'American Express';
+
     const transactions = [];
     for (let r = best.headerIdx + 1; r < best.grid.length; r++) {
       const row = best.grid[r] || [];
@@ -6868,6 +7015,7 @@ window.__ENG_BEST_TRAINEDDATA_B64__="H4sICDJv42QAA2VuZy50cmFpbmVkZGF0YQDM/IWXXce
       let amount = null;
       let fromSideColumn = false;
       if (col.amount !== undefined) amount = cellToNumber(row[col.amount]);
+      if (issuerSign && amount !== null) amount = -amount;
       if (amount === null && (colIn !== undefined || colOut !== undefined)) {
         const c = colIn !== undefined ? cellToNumber(row[colIn]) : null;
         const d = colOut !== undefined ? cellToNumber(row[colOut]) : null;
@@ -6887,6 +7035,7 @@ window.__ENG_BEST_TRAINEDDATA_B64__="H4sICDJv42QAA2VuZy50cmFpbmVkZGF0YQDM/IWXXce
       else if (/CREDIT|DEPOSIT|^CR$|RECEIV|REFUND|INTEREST/.test(typeStr) && amount < 0) amount = Math.abs(amount);
 
       let desc = col.desc !== undefined ? String(row[col.desc] || '').trim() : '';
+      if (issuerSign) desc = desc.replace(/\s+/g, ' ');   // Amex pads "MERCHANT            CITY   ST" to fixed width
       const checkNo = col.check !== undefined ? String(row[col.check] || '').trim() : '';
       if (checkNo && !desc) desc = `Check #${checkNo}`;
       else if (checkNo && !desc.includes(checkNo)) desc = `Check #${checkNo} — ${desc}`;
@@ -6904,7 +7053,7 @@ window.__ENG_BEST_TRAINEDDATA_B64__="H4sICDJv42QAA2VuZy50cmFpbmVkZGF0YQDM/IWXXce
         type: amount < 0 ? 'Debit' : 'Credit',
         amount,
         balance: balance === null ? null : balance,
-        section: isCheck ? 'Checks' : amount < 0 ? 'Withdrawals' : 'Deposits',
+        section: issuerSign ? (amount < 0 ? 'Charges' : 'Payments and Credits') : isCheck ? 'Checks' : amount < 0 ? 'Withdrawals' : 'Deposits',
         signSource: 'spreadsheet',
         qboType: isCheck ? 'CHECK' : undefined,
         checkNumber: amount < 0 && /^\d{1,10}$/.test(checkNo) ? checkNo : undefined,
@@ -6952,6 +7101,28 @@ window.__ENG_BEST_TRAINEDDATA_B64__="H4sICDJv42QAA2VuZy50cmFpbmVkZGF0YQDM/IWXXce
       }
     }
 
+    // Amex workbooks carry a "Transaction Summary" sheet: Payments & Credits
+    // -1,000.00 / Charges 1,234.56 — the export's own totals to check against.
+    if (issuerSign && sheetStatedCredits === null) {
+      let pay = null, chg = null, extra = 0;
+      for (const sheetName of wb.SheetNames) {
+        const grid = XLSX.utils.sheet_to_json(wb.Sheets[sheetName], { header: 1, raw: true, defval: '' });
+        for (const row of grid.slice(0, 60)) {
+          const label = String((row || [])[0] == null ? '' : row[0]).trim().toLowerCase();
+          const num = (row || []).slice(1).map(cellToNumber).find((v) => v !== null);
+          if (num === undefined || num === null) continue;
+          if (/^payments?\s*(&|and)\s*credits$/.test(label) && pay === null) pay = num;
+          else if (/^(new\s+)?charges$/.test(label) && chg === null) chg = num;
+          else if (/^(fees|interest(\s+charged)?)$/.test(label)) extra += Math.abs(num);
+        }
+      }
+      if (pay !== null && chg !== null) {
+        sheetStatedCredits = round2(Math.abs(pay));
+        sheetStatedDebits = round2(Math.abs(chg) + extra);
+        log(`  ↳ summary sheet: payments & credits ${sheetStatedCredits.toFixed(2)}, charges ${sheetStatedDebits.toFixed(2)}`);
+      }
+    }
+
     const computedCredits = round2(transactions.filter((t) => t.type === 'Credit').reduce((s, t) => s + t.amount, 0));
     const computedDebits = round2(transactions.filter((t) => t.type === 'Debit').reduce((s, t) => s + Math.abs(t.amount), 0));
     const bySection = {};
@@ -6980,6 +7151,7 @@ window.__ENG_BEST_TRAINEDDATA_B64__="H4sICDJv42QAA2VuZy50cmFpbmVkZGF0YQDM/IWXXce
       recognizedFromMemory: [],
       autoCorrected: [],
       newlyLearned: 0,
+      isCreditCard: issuerSign || undefined,
       sourceFormat: 'spreadsheet',
       sourceSheet: best.sheetName,
       csvHeader: header.slice(),
