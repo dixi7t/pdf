@@ -13,6 +13,12 @@ messages. That includes:
 - real transaction lines, merchant + amount pairs, balances, or statement totals
 - client file names (e.g. `clientname_llc_march.pdf`)
 
+Exception, decided by the repo owner: **merchant names** (the business a
+client paid, e.g. a restaurant or supplier) may be added to the category
+directory (`MERCHANT_DIRECTORY_EXTRA` in `index.html`) so future statements
+categorize automatically. Add the name only — never the store number, city,
+phone, date, amount, or the rest of the transaction line.
+
 When a code comment or README note needs an example, write a made-up one in the
 same shape: `JOHN DOE`, `Acme Holdings, LLC`, `****1234`, `CHECK 1001`,
 `$12.34`, `1234567890`. Commit messages describe the layout and the fix
