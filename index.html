@@ -4656,9 +4656,22 @@ window.__ENG_BEST_TRAINEDDATA_B64__="H4sICDJv42QAA2VuZy50cmFpbmVkZGF0YQDM/IWXXce
   // and type, so there's no column-position guessing and no sign to
   // reconcile.
 
+  // OFX text fields are SGML/XML-escaped ("A&amp;W", "PC RICHARD &amp; SON").
+  // Decode them on import, or the description reads "&amp;" everywhere and a
+  // re-export to .qbo escapes it a second time ("&amp;amp;").
+  function ofxUnescape(t) {
+    return String(t).replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi, (all, e) => {
+      const k = e.toLowerCase();
+      if (k === 'amp') return '&'; if (k === 'lt') return '<'; if (k === 'gt') return '>';
+      if (k === 'quot') return '"'; if (k === 'apos') return "'"; if (k === 'nbsp') return ' ';
+      const n = k[1] === 'x' ? parseInt(k.slice(2), 16) : parseInt(k.slice(1), 10);
+      return Number.isFinite(n) && n > 0 && n < 0x110000 ? String.fromCodePoint(n) : all;
+    });
+  }
+
   function ofxField(block, tag) {
     const m = block.match(new RegExp(`<${tag}>([^<\\r\\n]*)`, 'i'));
-    return m ? m[1].trim() : '';
+    return m ? ofxUnescape(m[1]).trim() : '';
   }
 
   function ofxBlocks(text, tag) {
@@ -7308,13 +7321,13 @@ window.__ENG_BEST_TRAINEDDATA_B64__="H4sICDJv42QAA2VuZy50cmFpbmVkZGF0YQDM/IWXXce
   // bookkeeping needs that the export lacks. Merchant NAMES only — never a
   // store number, city, amount or anything else from the transaction line
   // (see CLAUDE.md).
-  const MERCHANT_DIRECTORY_EXTRA = {"Meals & Entertainment":["A&W","AMC","AUNTIE ANNES","CHEESECAKE","COSTA COFFEE","COSTA","DD BR","DUNKIN BASKIN","FANDANGO","HAAGEN DAZS","JOHNNY ROCKETS","MOS BURGER","NATHANS FAMOUS","POTATO CORNER","REGAL CINEMAS","REGAL","ROUND1","SBARRO","URBAN AIR","CINEMARK","SHOWCASE CINEMAS","CHUCK CHEESE","SKY ZONE","MAIN EVENT","BOWLERO","ANDHRA AROMA","BREWED AWAKENING","CHAMKILA EXPRESS","CLOVE GARDEN","DESI TADKA","DHAMAAL","ESSENCE OF KESAR","FREDDYS","KANDAHAR LOVELY","LAMHAA","NATHAN","NOCHES DE COLOMBIA","NOCHESDECOLOMBIA","SALTY","TABAQ XPRESS","THUMKAA","VEGETARIAN DELITE","PLAYLAND","CAPILANO SUSPENSION","CAPILANO SUS","ROCK JOE COFFE"],"Shopping":["BURLINGTON STORES","BURLINGTON COAT","DSW","FAMOUS FOOTWEAR","FAMOUSFOOTWEAR","GAP","GAP OUTLET","GREG NORMAN","HUDSON NEWS","OLD NAVY","PANTALOONS","PIERCING PAGODA","PRIMARK","RELIANCE RETAIL","RICHARD SON","ROSS DRESS","ROSS STORE","ROSS STORES","FOOT LOCKER","H&M","ZARA","UNIQLO","FOREVER 21","SKECHERS","NIKE","ADIDAS","KAY JEWELERS","ZALES","JCPENNEY STORE","BIBA","BR FACTORY","BANANA REPUBLIC","BRAUN","INTERGALACTIC FIREWO","INTERGALACTIC FIREWORKS"],"Telephone & Internet":["AIRALO","EIP PMT","MAGICJACK","MAGIC JACK","NUMBERBARN"],"Software & Subscriptions":["DOMAIN COM","HOSTINGER","NAMESILO","PORKBUN","IONOS"],"Postage & Shipping":["IPOSTAL","IPOSTAL1","ANYTIME MAILBOX","EARTH CLASS MAIL","TRAVELING MAILBOX"],"Travel (Airfare, Lodging, Ground)":["AIR CANADA","AIR INDIA","BRITISH AIRWAYS","EASYPARK","EMIRATES","ETIHAD","LUFTHANSA","QATAR AIRWAYS","SEAIR SEAPLANES","TURKISH AIRLINES","VIRGIN ATLANTIC","WESTJET","AIR FRANCE","KLM"],"Car & Truck: Repairs, Parts, Tolls & Rental":["LAND ROVER","UHAUL","MOTOR VEHICLE","MVC","PASSNY","E ZPASS NY"],"Repairs & Maintenance":["EVERWASH","MARCONE SUPPLY"],"Utilities (Electric, Gas, Water, Trash)":["NJ NATURAL GAS","NEW JERSEY NATURAL","SOUTH JERSEY GAS","ELIZABETHTOWN GAS","PIEDMONT NATURAL","SOUTHWEST GAS","NORTHWEST NATURAL","WASHINGTON GAS LIGHT","NATURAL GAS"],"Car & Truck: Fuel":["ESSO","WAWA FUEL","QUICK CHEK","QUICKCHEK","PETRO CANADA","PETROCAN","ELEVEN"],"Insurance":["HANOVER INS"],"Medical & Healthcare":["LABCORP","QUEST DIAGNOSTICS"],"Legal & Professional Services":["CHECKR","SURETY BONDS","SURETYBONDS","CORPORATE FILINGS","ARCHER AND GREINER","ARCHER GREINER"],"Office Supplies":["SAMSCLUB","SAMS CLUB COM","PATELS CASH","PATEL BROTHERS"],"Bank Charges & Fees":["FOREIGN TRANSACTION"],"Cost of Goods Sold (Inventory)":["ANCIENT NUTRITION","EURO PHARMA","HEALTH MATTERS AMERI","HEALTH MATTERS AMERICA","UTZY NATURALS"]};
+  const MERCHANT_DIRECTORY_EXTRA = {"Meals & Entertainment":["A&W","AMC","AUNTIE ANNES","CHEESECAKE","COSTA COFFEE","COSTA","DD BR","DUNKIN BASKIN","FANDANGO","HAAGEN DAZS","JOHNNY ROCKETS","MOS BURGER","NATHANS FAMOUS","POTATO CORNER","REGAL CINEMAS","REGAL","ROUND1","SBARRO","URBAN AIR","CINEMARK","SHOWCASE CINEMAS","CHUCK CHEESE","SKY ZONE","MAIN EVENT","BOWLERO","ANDHRA AROMA","BREWED AWAKENING","CHAMKILA EXPRESS","CLOVE GARDEN","DESI TADKA","DHAMAAL","ESSENCE OF KESAR","FREDDYS","KANDAHAR LOVELY","LAMHAA","NATHAN","NOCHES DE COLOMBIA","NOCHESDECOLOMBIA","SALTY","TABAQ XPRESS","THUMKAA","VEGETARIAN DELITE","PLAYLAND","CAPILANO SUSPENSION","CAPILANO SUS","ROCK JOE COFFE","CHICK ZINGER","NATHANS","LINDT","KERNELS POPCORN","SEA TO SKY GONDOLA","CYBER QUEST"],"Shopping":["BURLINGTON STORES","BURLINGTON COAT","DSW","FAMOUS FOOTWEAR","FAMOUSFOOTWEAR","GAP","GAP OUTLET","GREG NORMAN","HUDSON NEWS","OLD NAVY","PANTALOONS","PIERCING PAGODA","PRIMARK","RELIANCE RETAIL","RICHARD SON","ROSS DRESS","ROSS STORE","ROSS STORES","FOOT LOCKER","H&M","ZARA","UNIQLO","FOREVER 21","SKECHERS","NIKE","ADIDAS","KAY JEWELERS","ZALES","JCPENNEY STORE","BIBA","BR FACTORY","BANANA REPUBLIC","BRAUN","INTERGALACTIC FIREWO","INTERGALACTIC FIREWORKS","WINNERS","HOMESENSE"],"Telephone & Internet":["AIRALO","EIP PMT","MAGICJACK","MAGIC JACK","NUMBERBARN"],"Software & Subscriptions":["DOMAIN COM","HOSTINGER","NAMESILO","PORKBUN","IONOS"],"Postage & Shipping":["IPOSTAL","IPOSTAL1","ANYTIME MAILBOX","EARTH CLASS MAIL","TRAVELING MAILBOX"],"Travel (Airfare, Lodging, Ground)":["AIR CANADA","AIR INDIA","BRITISH AIRWAYS","EASYPARK","EMIRATES","ETIHAD","LUFTHANSA","QATAR AIRWAYS","SEAIR SEAPLANES","TURKISH AIRLINES","VIRGIN ATLANTIC","WESTJET","AIR FRANCE","KLM","AIRINDIA","AIRINDIAWEB","SMARTECARTE"],"Car & Truck: Repairs, Parts, Tolls & Rental":["LAND ROVER","UHAUL","MOTOR VEHICLE","MVC","PASSNY","E ZPASS NY"],"Repairs & Maintenance":["EVERWASH","MARCONE SUPPLY"],"Utilities (Electric, Gas, Water, Trash)":["NJ NATURAL GAS","NEW JERSEY NATURAL","SOUTH JERSEY GAS","ELIZABETHTOWN GAS","PIEDMONT NATURAL","SOUTHWEST GAS","NORTHWEST NATURAL","WASHINGTON GAS LIGHT","NATURAL GAS"],"Car & Truck: Fuel":["ESSO","WAWA FUEL","QUICK CHEK","QUICKCHEK","PETRO CANADA","PETROCAN","ELEVEN"],"Insurance":["HANOVER INS"],"Medical & Healthcare":["LABCORP","QUEST DIAGNOSTICS"],"Legal & Professional Services":["CHECKR","SURETY BONDS","SURETYBONDS","CORPORATE FILINGS","ARCHER AND GREINER","ARCHER GREINER"],"Office Supplies":["SAMSCLUB","SAMS CLUB COM","PATELS CASH","PATEL BROTHERS"],"Bank Charges & Fees":["FOREIGN TRANSACTION"],"Cost of Goods Sold (Inventory)":["ANCIENT NUTRITION","EURO PHARMA","HEALTH MATTERS AMERI","HEALTH MATTERS AMERICA","UTZY NATURALS"],"Dues & Memberships":["LA FITNS","LA FITNESS","PLANET FITNESS","CRUNCH FITNESS","24 HOUR FITNESS","ANYTIME FITNESS","EQUINOX","LIFE TIME FITNESS","COSTCO MEMBERSHIP","SAMS CLUB MEMBERSHIP"]};
   // Words that name the kind of business rather than the business, matched as
   // text anywhere in the description, so they still work when a card network
   // has cut the name short or glued the city onto it ("...RESTAUANYTOWN").
   // Checked only after no merchant name matched.
   const KEYWORD_CATEGORY_RULES = [
-    [/RESTAU|\bBIRYANI|\bKAB[AO]B|\bKEBAB|\bPIZZ|\bBAGEL|\bCAFE\b|\bCOFFEE|\bCOFE?\b|ICE CREAM|CREAMERY|\bTAVERN|\bGRILL|\bHALAL\b|\bDOSA\b|\bBITES\b|\bPOUTINE|\bBAKERY|\bDINER\b|\bDELI\b|SWEET HOUSE|\bSWEETS\b|FOOD & BEV|\bF&B\b|\bTIKKA\b|\bCHAAP\b|\bBHATURA|\bTANDOOR|\bMASALA\b|\bCURRY\b|\bNOODLE|\bSUSHI|\bRAMEN|\bTAQUERIA|\bBURGER|\bBBQ\b|\bBISTRO|\bTRATTORIA|\bCANTINA|\bPUB\b|\bBREWERY|\bBREWING|\bDHABA|\bSNACK\*|COFFE|\bCHINESE\b|\bLIQUOR|\bWINE\b|\bSPIRITS\b|^\s*SPO\s*\*/, 'Meals & Entertainment'],
+    [/RESTAU|\bBIRYANI|\bKAB[AO]B|\bKEBAB|\bPIZZ|\bBAGEL|\bCAFE\b|\bCOFFEE|\bCOFE?\b|ICE CREAM|CREAMERY|\bTAVERN|\bGRILL|\bHALAL\b|\bDOSA\b|\bBITES\b|\bPOUTINE|\bBAKERY|\bDINER\b|\bDELI\b|SWEET HOUSE|\bSWEETS\b|FOOD & BEV|\bF&B\b|\bTIKKA\b|\bCHAAP\b|\bBHATURA|\bTANDOOR|\bMASALA\b|\bCURRY\b|\bNOODLE|\bSUSHI|\bRAMEN|\bTAQUERIA|\bBURGER|\bBBQ\b|\bBISTRO|\bTRATTORIA|\bCANTINA|\bPUB\b|\bBREWERY|\bBREWING|\bDHABA|\bSNACK\*|COFFE|\bCHINESE\b|\bLIQUOR|\bWINES?\b|\bCREPES?\b|\bSPIRITS\b|^\s*SPO\s*\*/, 'Meals & Entertainment'],
     [/\bCINEMAS?\b|\bTHEATRE|\bTHEATER|\bBOWLING|\bARCADE|TRAMPOLINE/, 'Meals & Entertainment'],
     [/CAR ?WASH|HAND ?WASH|\bAUTO ?SPA\b/, 'Repairs & Maintenance'],
     [/\bU-?HAUL\b/, 'Car & Truck: Repairs, Parts, Tolls & Rental'],
@@ -7325,6 +7338,12 @@ window.__ENG_BEST_TRAINEDDATA_B64__="H4sICDJv42QAA2VuZy50cmFpbmVkZGF0YQDM/IWXXce
     [/SELF STORA|MINI ?STORAGE|STORAGE (UNIT|CENTER|CTR)|PUBLIC STORAGE|EXTRA SPACE|CUBESMART|LIFE STORAGE|U-?STOR/, 'Rent or Lease'],
     [/LICENSE FEE|REGISTRATION FEE|ANNUAL REPORT|REGULATED BUS|BUSINESS SERVICES|\bSECRETARY OF STATE\b|\bPERMIT\b/, 'Taxes, Licenses & Permits'],
     [/DUTY FR|\bOUTLET\b|FIREWO/, 'Shopping'],
+    // United Airlines tickets print as "UNITED" + the 13-digit ticket number (016…)
+    [/^\s*UNITED\s+016\d{10}\b/, 'Travel (Airfare, Lodging, Ground)'],
+    [/INDIANVISAONLINE|\bE-?VISA\b|VISA FEE|PASSPORT FEE/, 'Travel (Airfare, Lodging, Ground)'],
+    [/INTEREST CHARGE|INTEREST CHARGED|FINANCE CHARGE/, 'Interest Expense'],
+    [/MEMBERSHIP FEE|ANNUAL FEE|LATE FEE|FOREIGN TRANSACTION FEE/, 'Bank Charges & Fees'],
+    [/SPEED (PROGRAM|CAMERA)|RED LIGHT|PARKING (VIOLATION|TICKET|CITATION)|TRAFFIC (FINE|VIOLATION|TICKET)|\bCOURTS? EPAY|\bCITATION\b/, 'Fines & Penalties'],
     [/\bLABS?\b.*\b(DIAGNOSTIC|PATHOLOG)|\bPHARMACY\b|\bURGENT CARE/, 'Medical & Healthcare'],
   ];
   function directoryTokens(text) {
@@ -7383,7 +7402,7 @@ window.__ENG_BEST_TRAINEDDATA_B64__="H4sICDJv42QAA2VuZy50cmFpbmVkZGF0YQDM/IWXXce
     [/blue cross|geico|state farm|allstate|progressive|insurance|metlife|aetna|cigna|humana/i, 'Insurance'],
     [/\bairport\b|hotel|marriott|hilton|airbnb|expedia|booking\.com|travel|resort/i, 'Travel (Airfare, Lodging, Ground)'],
     [/overdraft fee|transaction fee|service charge|account fee|monthly fee|international transaction fee|maintenance fee|nsf fee|late fee|annual fee/i, 'Bank Charges & Fees'],
-    [/autopay payment|payment\s*-\s*thank you|payment received|payment thank you/i, 'Card Payments'],
+    [/autopay payment|payment\s*-\s*thank|payment received|payment thank you|returned payment/i, 'Card Payments'],
     [/cash reward|reward\/refund|cash rebate|rebate statement credit|statement credit fulfil|cash back this period/i, 'Rewards & Statement Credits'],
     [/zelle|venmo|paypal transfer|online transfer|wire transfer|cash app|western union/i, 'Transfers'],
     [/mobile deposit|payroll|direct deposit|deposit mobile banking|interest paid|dividend/i, 'Deposits & Income'],
