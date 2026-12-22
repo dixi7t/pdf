@@ -7287,12 +7287,75 @@ window.__ENG_BEST_TRAINEDDATA_B64__="H4sICDJv42QAA2VuZy50cmFpbmVkZGF0YQDM/IWXXce
     return vowelCount === 0 || digitCount / w.length >= 0.25;
   }
 
+  // Zelle lines name the person or business on the other side; that name is
+  // the payee QuickBooks needs (not "Zelle"). Wordings handled:
+  //   "Zelle From JOHN DOE ABC123xyz9" / "Zel To Acme Cleaning Llc PNCAA0Xyz12" (PNC)
+  //   "Zelle payment to John Doe Conf# ab12cd34" (Chase, BofA)
+  //   "Zelle Transfer Conf# ab12cd34; John Doe" (BofA)
+  //   "Zelle to Doe John on 01/05 Ref #RP0ABC123" (Wells Fargo)
+  //   "Zelle money sent to JOHN DOE" / "ZELLE FROM JOHN DOE ON 01/05 REF # X" (others)
+  function titleCaseName(t) {
+    if (/^[A-Z&]{2,4}$/.test(t)) return t;               // "IRS", "ADP", "AT&T"
+    return t === t.toUpperCase()
+      ? t.toLowerCase().replace(/\b[a-z]/g, (c) => c.toUpperCase()).replace(/\b(Llc|Inc|Md|Dds|Cpa|Pc|Pllc|Llp|Usa)\b/g, (w) => w.toUpperCase())
+      : t;
+  }
+  function zelleCounterparty(rawDescription) {
+    const desc = String(rawDescription || '').replace(/\s+/g, ' ').trim();
+    if (!/\bzel(?:le)?\b/i.test(desc)) return null;
+    let m = /\bzel(?:le)?\b.*?\bconf(?:irmation)?\s*#?\s*[A-Za-z0-9]+\s*[;,]\s*(.+)$/i.exec(desc) ||
+      /\bzel(?:le)?\b(?:\s+(?:recurring|scheduled|payment|transfer|money|instant|pmt|debit|credit))*(?:\s+(?:sent|received|recd|rcvd))?\s+(?:to|from)\s+(.+)$/i.exec(desc);
+    if (!m) return null;
+    let t = m[1].split(/\s+(?:on\s+\d{1,2}\/\d{1,2}|ref\b|ref\s*#|conf(?:irmation)?\b|id:|trn:|memo:|for\s+["'])/i)[0];
+    const words = t.split(' ').filter(Boolean);
+    // drop trailing reference codes: 10+ characters with a digit or mixed-case
+    // run ("BACabc1x2yz3", "JPM99a1bcdef", "WFCT0ABC12D3"); also masked accounts
+    const isRef = (w) => (w.length >= 10 && /^[A-Za-z0-9]+$/.test(w) && (/\d/.test(w) || /[A-Z]{2,}[a-z]|[a-z][A-Z]/.test(w))) ||
+      /^[xX*]{3,}\d+$/.test(w) || /^#?\d{5,}$/.test(w);
+    while (words.length && isRef(words[words.length - 1])) words.pop();
+    t = words.join(' ').replace(/[;,.\s]+$/, '').trim();
+    if (/^\S+@\S+\.\S+$/.test(t)) return t.toLowerCase().slice(0, 40);
+    return t ? titleCaseName(t).slice(0, 40) : null;
+  }
+
+  // PNC ACH lines: "Corporate ACH Inspmtcl The Hartford 12345678 000260…",
+  // "ACH Debit Autopaybus 000260… Chase Credit Crd XXXX1234",
+  // "ACH Web-Recur Auto Debit 000260… Audi Fincl, Inc. 0000012345…".
+  // The company name is the part after PNC's entry code word and the 17-digit
+  // trace number; gated on that trace number so other banks are unaffected.
+  function pncAchCounterparty(desc) {
+    if (!/\b\d{17}\b/.test(desc)) return null;
+    const m = /^(?:corporate ach|ach web-recur auto debit|ach web-recur|ach web|ach tel|ach ppd|ach ccd|ach debit|ach credit)\s+(.+)$/i.exec(desc);
+    if (!m) return null;
+    const tokens = m[1].split(/\s+/);
+    const at = tokens.findIndex((w) => /^\d{17}$/.test(w));
+    const isId = (w) => /^\d{4,}$/.test(w) || /^[xX*]{3,}\d+$/.test(w) || (w.length >= 8 && /\d/.test(w) && /[A-Za-z]/.test(w));
+    const after = tokens.slice(at + 1).filter((w) => !isId(w));
+    let words;
+    if (after.some((w) => /[A-Za-z]{2,}/.test(w))) words = after;            // company on the line below the trace
+    else {
+      // entry description first ("Inspmtcl", "Usataxpymt", "Wage Pay", "Payment"), then the company
+      words = tokens.slice(0, at).filter((w) => !isId(w));
+      while (words.length > 1 && /^(inspmt\w*|usataxpymt|autopaybus|cashout|deposit|payment|pmt|online|wage|pay|fees|njweb\d*|web|recur|debit|credit|transfer)$/i.test(words[0])) words.shift();
+      // "ADP Tax ADP Tax Abcde" -> "ADP Tax Abcde"
+      for (let k = Math.floor(words.length / 2); k >= 1; k--) {
+        if (words.slice(0, k).join(' ').toLowerCase() === words.slice(k, 2 * k).join(' ').toLowerCase()) { words = words.slice(k); break; }
+      }
+    }
+    const t = words.join(' ').replace(/[;,.\s]+$/, '').trim();
+    return t ? titleCaseName(t).slice(0, 40) : null;
+  }
+
   function normalizeVendorName(rawDescription) {
     const desc = String(rawDescription || '').trim();
     if (!desc) return 'Unknown';
+    const zelle = zelleCounterparty(desc);
+    if (zelle) return zelle;
     for (const [re, name] of KNOWN_VENDOR_PATTERNS) {
       if (re.test(desc)) return name;
     }
+    const pnc = pncAchCounterparty(desc);
+    if (pnc) return pnc;
     let t = desc;
     for (const re of VENDOR_NOISE_RE) t = t.replace(re, ' ');
     t = t.replace(/\s+/g, ' ').trim();
@@ -7338,6 +7401,12 @@ window.__ENG_BEST_TRAINEDDATA_B64__="H4sICDJv42QAA2VuZy50cmFpbmVkZGF0YQDM/IWXXce
     [/SELF STORA|MINI ?STORAGE|STORAGE (UNIT|CENTER|CTR)|PUBLIC STORAGE|EXTRA SPACE|CUBESMART|LIFE STORAGE|U-?STOR/, 'Rent or Lease'],
     [/LICENSE FEE|REGISTRATION FEE|ANNUAL REPORT|REGULATED BUS|BUSINESS SERVICES|\bSECRETARY OF STATE\b|\bPERMIT\b/, 'Taxes, Licenses & Permits'],
     [/DUTY FR|\bOUTLET\b|FIREWO/, 'Shopping'],
+    [/CLEANING SERV|JANITORIAL|\bLANDSCAP|LAWN CARE|PEST CONTROL|\bPLUMBING\b|\bHVAC\b|\bHANDYMAN\b/, 'Repairs & Maintenance'],
+    [/USATAXPYMT|\bIRS\b|\bEFTPS\b|TAX ?PYMT|NJ GIT|LBR PMT|NEW JERSEY EFT|NJWEB|DEPT OF REVENUE|DEPARTMENT OF REVENUE|DEPT OF TAXATION|FRANCHISE TAX|STATE TAX/, 'Taxes, Licenses & Permits'],
+    [/\b(AUDI|TOYOTA|HONDA|LEXUS|BMW|NISSAN|HYUNDAI|KIA|FORD|VW|VOLKSWAGEN|MERCEDES|SUBARU|MAZDA|ACURA|INFINITI|TESLA|JAGUAR|LAND ROVER|VOLVO|PORSCHE)\s+(FINCL|FIN|FINANCIAL|FINANCE|MOTOR CREDIT|CREDIT|LEASE)\b|\bALLY (AUTO|FINANCIAL)|\bMBFS\b|AUTO LOAN|LEASE PAYMENT|LOAN PAYMENT|\bSBA LOAN\b|\bSBA EIDL\b|\bLOAN PMT/, 'Loan & Lease Payments'],
+    [/CREDIT CRD|CRCARDPMT|AUTOPAYBUS|\bEPAYMENT\b|CREDIT CARD PMT|CRD EPAY|CARD SERV(ICES)? (PMT|PAYMENT)|ONLINE PMT.*CARD SERV/, 'Card Payments'],
+    [/\bADP\b.*\b(WAGE|PAYROLL|PAY ?ROLL|TAX|FEES)\b|\bPAYROLL\b|\bGUSTO\b|\bPAYCHEX\b|WAGE PAY/, 'Payroll & Payroll Taxes'],
+    [/MERCHANT BANKCD|MERCHANT SERVICE|MERCH(ANT)? FEE|BANKCARD FEE|CARD PROCESSING/, 'Bank Charges & Fees'],
     // United Airlines tickets print as "UNITED" + the 13-digit ticket number (016…)
     [/^\s*UNITED\s+016\d{10}\b/, 'Travel (Airfare, Lodging, Ground)'],
     [/INDIANVISAONLINE|\bE-?VISA\b|VISA FEE|PASSPORT FEE/, 'Travel (Airfare, Lodging, Ground)'],
@@ -7428,9 +7497,21 @@ window.__ENG_BEST_TRAINEDDATA_B64__="H4sICDJv42QAA2VuZy50cmFpbmVkZGF0YQDM/IWXXce
     // merchant on a bank account can be income.
     const isCardRefund = isCard && amount > 0 &&
       !/payment|thank you|reward|rebate|cash ?back|interest|autopay|transfer/i.test(description || '');
+    const zelleName = zelleCounterparty(description);
+    if (zelleName) {
+      // A Zelle line is judged by WHO was paid, never by its memo text
+      // ("for amazon order" must not make it Office Supplies).
+      if (amount < 0) { const k = directoryCategory(zelleName); if (k) return k; }
+      return amount < 0 ? 'Zelle Sent' : 'Zelle Received';
+    }
     if (amount < 0 || isCardRefund) {
       const known = directoryCategory(description);
       if (known) return known;
+    }
+    // Zelle to/from a person the directory doesn't know: its own group, by
+    // direction, so it can be reviewed (customer receipt? contractor? owner?).
+    if (/\bzel(?:le)?\b/i.test(description || '')) return amount < 0 ? 'Zelle Sent' : 'Zelle Received';
+    if (amount < 0 || isCardRefund) {
       // "TST* ..." is Toast, a point-of-sale system used only by restaurants.
       if (/^\s*TST\s*[*-]/i.test(description)) return 'Meals & Entertainment';
     }
